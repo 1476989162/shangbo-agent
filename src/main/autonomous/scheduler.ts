@@ -3,15 +3,12 @@ import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { Notification } from 'electron'
 import log from 'electron-log/main'
-import * as repo from '../db/repo'
-import * as store from './store'
+import type { AgentEvent, AutonomousTask, AutonomousTaskInput } from '../../shared/types'
+import { deriveScheduledLesson } from '../agent/lessonDraft'
 import { agentRuntime } from '../agent/runtime'
-import { eventBus } from '../events/bus'
-import { getSetting } from '../settings'
 import { resolveWishPrompt } from '../agent/wish'
-import { extractErrorDigest } from '../agent/lessonDraft'
-import { auditCommandSecurity, commandTouchesPrivateData } from '../tools'
-import { textOf } from '../providers/types'
+import * as repo from '../db/repo'
+import { eventBus } from '../events/bus'
 import { decideProactiveDetailed } from '../memory/dreaming'
 import {
   applyFeedback,
@@ -22,7 +19,10 @@ import {
   recordDecision,
   takeFollowUps
 } from '../memory/proactiveRepo'
-import type { AgentEvent, AutonomousTask, AutonomousTaskInput } from '../../shared/types'
+import { textOf } from '../providers/types'
+import { getSetting } from '../settings'
+import { auditCommandSecurity, commandTouchesPrivateData } from '../tools'
+import * as store from './store'
 
 const execAsync = promisify(exec)
 
@@ -453,7 +453,9 @@ class AutonomousScheduler {
     if (result.ok) {
       this.verifyingConversations.delete(conversationId)
       if (getSetting<boolean>('agent.wish.evolve', true)) {
-        const lesson = this.extractLesson(task, result.output)
+        // 注意：这里必须传 run.summary（含历次失败记录），不能传 result.output。
+        // result.output 是"通过时"的输出，首行就是命令行本身，抽不出任何报错。
+        const lesson = this.extractLesson(task, store.getRun(runRecordId)?.summary ?? null)
         if (lesson) {
           const existing = store.lessonForTask(task.id)
           store.upsertLesson({
@@ -567,42 +569,19 @@ class AutonomousScheduler {
    * 经验只从“通过验收”的任务里抽取，避免把失败路径当规范固化。
    * 内容由确定性模板生成，不让模型自行写入经验库，避免自我提示污染。
    *
-   * 但"只写验收通过"本身没有复用价值：每轮只注入 6 条经验，这类模板会把
-   * 真实踩坑经验挤出去。因此只有验收输出里能提炼出真实错误线索时才写，
-   * 且置信度低于真踩坑经验。
+   * 判定逻辑已抽到 lessonDraft.deriveScheduledLesson（纯函数，可单测）。
+   * 关键：报错不在"通过时"的 verifyOutput 里（那里面只有命令行本身），
+   * 而在 run.summary 的失败段里。传错对象会让闸门恒真、把 `$ npm test` 当线索写库。
    */
-  private extractLesson(
-    task: AutonomousTask,
-    verifyOutput: string
-  ): {
-    scope: 'project'
-    projectPath: string
-    title: string
-    content: string
-    sourceTaskId: string
-    confidence: number
-  } | null {
-    const acceptance = task.acceptance.trim()
-    const verify = task.verifyCommand.trim()
-    if (!acceptance && !verify) return null
-    // 验收输出里没有可提炼的错误/警告线索时，写进经验库只是一条空话，不写。
-    const digest = extractErrorDigest(verifyOutput)
-    if (!digest) return null
-    const lines = [
-      `任务：${task.name}`,
-      acceptance ? `验收标准：${acceptance}` : '',
-      verify ? `验收命令：${verify}` : '',
-      `验收输出中的关键线索：\n${digest}`
-    ].filter(Boolean)
-    return {
-      scope: 'project',
-      projectPath: task.workingDir,
-      title: `已完成：${task.name}`,
-      content: lines.join('\n'),
-      sourceTaskId: task.id,
-      // 低于 agentLoop 的真踩坑经验（0.85），避免抢占注入额度
-      confidence: 0.6
-    }
+  private extractLesson(task: AutonomousTask, runSummary: string | null) {
+    return deriveScheduledLesson({
+      name: task.name,
+      acceptance: task.acceptance,
+      verifyCommand: task.verifyCommand,
+      workingDir: task.workingDir,
+      taskId: task.id,
+      runSummary
+    })
   }
 
   private notify(title: string, body: string): void {

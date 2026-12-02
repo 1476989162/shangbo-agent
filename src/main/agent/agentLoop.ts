@@ -1,47 +1,49 @@
 import log from 'electron-log/main'
-import * as repo from '../db/repo'
-import { getSetting } from '../settings'
-import { auditCommandSecurity, toolRegistry } from '../tools'
-import { auditHardLines } from './safety'
-import { resolveFirstByteTimeoutMs, streamWithFallback, isReasoningModel as isGatewayReasoningModel } from '../providers/gateway'
-import { attachRuntimeNote, buildContext, buildSummaryTranscript, estimateTokens, hydrateContextImages } from './context'
-import { resolveEffort } from './effort'
-import { callSignature, detectStuck, type ToolRecord } from './loopGuard'
-import { isReadOnlyToolName, normalizeToolConcurrency, runToolBatch } from './toolScheduler'
-import { SPAWN_SUBAGENT_SCHEMA } from './subagent'
-import { mcpManager } from '../mcp/manager'
-import { saveDataUrlImage } from '../storage/images'
 import type {
   AgentEvent,
+  AgentMode,
   ContentBlock,
   Conversation,
   Message,
   MessageStatus,
-  Usage
+  Usage,
+  UsageMode,
+  WorkPriority
 } from '../../shared/types'
-import { textOf, type LLMMessage } from '../providers/types'
-import { matchReviewIntent, REVIEW_PLAYBOOK } from './playbooks'
-import { matchPitfallPlaybook } from './pitfalls'
-import { deriveLesson } from './lessonDraft'
-import { buildTaskContract, classifyIntent, matchTaskPlaybook } from './intent'
-import { buildRequirementBrief } from './requirement'
-import { lessonForTask, listLessons, markLessonsUsed, upsertLesson } from '../autonomous/store'
-import { attachMemoryNote, buildMemoryNote, isWikiIndexLoaded } from '../memory/memoryNote'
-import { resolveAgentMode } from './wishMode'
-import { buildWorkModeDirective } from './workMode'
-import type { AgentMode, UsageMode, WorkPriority } from '../../shared/types'
 import { isDesktopTool } from '../../shared/types'
-import type { ToolOutcome } from './toolOutcome'
+import { lessonForTask, listLessons, markLessonsUsed, upsertLesson } from '../autonomous/store'
+import * as repo from '../db/repo'
+import { mcpManager } from '../mcp/manager'
+import { attachMemoryNote, buildMemoryNote, isWikiIndexLoaded } from '../memory/memoryNote'
+import { isReasoningModel as isGatewayReasoningModel, resolveFirstByteTimeoutMs, streamWithFallback } from '../providers/gateway'
+import { type LLMMessage, textOf } from '../providers/types'
+import { getSetting } from '../settings'
+import { saveDataUrlImage } from '../storage/images'
+import { auditCommandSecurity, toolRegistry } from '../tools'
+import { attachRuntimeNote, buildContext, buildSummaryTranscript, estimateTokens, hydrateContextImages } from './context'
+import { resolveEffort } from './effort'
+import { buildTaskContract, classifyIntent, matchTaskPlaybook } from './intent'
+import { deriveLesson } from './lessonDraft'
+import { callSignature, detectStuck, type ToolRecord } from './loopGuard'
 import {
   appendBlock,
+  BUDGET_KEY,
   DEFAULT_BUDGET_TOKENS,
   DEFAULT_SYSTEM_PROMPT,
-  BUDGET_KEY,
   describeError,
   normalizeIncomingDelta,
   resolveTarget,
   SKIP_THINKING_SUFFIX
 } from './modelRuntime'
+import { matchPitfallPlaybook } from './pitfalls'
+import { matchReviewIntent, REVIEW_PLAYBOOK } from './playbooks'
+import { buildRequirementBrief } from './requirement'
+import { auditHardLines } from './safety'
+import { SPAWN_SUBAGENT_SCHEMA } from './subagent'
+import type { ToolOutcome } from './toolOutcome'
+import { isReadOnlyToolName, normalizeToolConcurrency, runToolBatch } from './toolScheduler'
+import { resolveAgentMode } from './wishMode'
+import { buildWorkModeDirective } from './workMode'
 
 export type LoopEmitter = (event: AgentEvent) => void
 
@@ -550,7 +552,13 @@ export async function runAgentLoop(
     // 门控用 substantive（长度≥8 或要求动作）而不是"非 chat 模式"：
     // "客户说运费统计少钱了帮我查原因"这类实质任务会被 classifyIntent 判成 chat，
     // 用模式过滤会把真任务挡掉；而"这是啥"这类寒暄本身就过不了 substantive。
-    const pitfallPlaybook = substantive ? matchPitfallPlaybook(triggerText) : ''
+    //
+    // 但打法注入不能共用 substantive：真实多轮排障里用户最常发的恰恰是短纠错句
+    // （"还是不对""文件乱码了""没解决""编译报错了"），它们短于 8 字且不含动作词，
+    // 共用门控会被全部静默丢弃，等于打法在真实运行时永远不生效。
+    // 改为「命中明确踩坑词即注入」——闲聊（"这是啥""这不对"）不含任何触发词，
+    // 匹配结果为空，照样不会被注入，误伤面由 pitfalls.ts 的触发词边界负责。
+    const pitfallPlaybook = matchPitfallPlaybook(triggerText)
     if (pitfallPlaybook) runtimeSections.push(pitfallPlaybook)
 
     // 许愿任务要留出“改—跑—读错—再改”的空间；32k 预算常在长测试日志后把任务目标裁掉。
@@ -912,13 +920,27 @@ export async function runAgentLoop(
                 if (getSetting<boolean>('agent.wish.evolve', true)) {
                   // 只认"真的写进去了"的工具调用：write_file / patch_file / multi_patch_file。
                   // create_file 不是本仓库工具，已移除；run_command 改文件无法可靠识别路径，不猜。
+                  //
+                  // 仅过滤 tool_use 不够：模型发起了 patch_file 但补丁没命中、或审批被拒，
+                  // 也会留下一条 tool_use。必须用 toolUseId 对照 tool_result.isError，
+                  // 只统计真正写入成功的路径，否则经验库里会记上根本没改过的文件。
+                  const failedToolUseIds = new Set(
+                    blocks
+                      .filter(
+                        (b): b is Extract<ContentBlock, { type: 'tool_result' }> =>
+                          b.type === 'tool_result' && b.isError === true
+                      )
+                      .map((b) => b.toolUseId)
+                  )
                   const modifiedFiles = Array.from(
                     new Set(
                       blocks
                         .filter(
                           (b): b is Extract<ContentBlock, { type: 'tool_use' }> =>
                             b.type === 'tool_use' &&
-                            (b.name === 'write_file' || b.name === 'patch_file' || b.name === 'multi_patch_file')
+                            (b.name === 'write_file' || b.name === 'patch_file' || b.name === 'multi_patch_file') &&
+                            // 写入失败（补丁未命中/审批被拒/参数非法）的不算改动
+                            !failedToolUseIds.has(b.id)
                         )
                         .map((b) => (b.input as any)?.path || (b.input as any)?.TargetFile || (b.input as any)?.file)
                         .filter((p): p is string => typeof p === 'string' && p.length > 0)

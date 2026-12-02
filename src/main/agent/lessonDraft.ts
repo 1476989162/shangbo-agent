@@ -28,8 +28,23 @@ export interface DeriveLessonInput {
 /** 报错输出里最有信息量的行：错误/异常/失败/找不到/未定义 等。 */
 const ERROR_HINT = /error|exception|failed|failure|not found|undefined|cannot|无法|错误|异常|失败|不存在|未定义|超时/i
 
+export interface ExtractDigestOptions {
+  /**
+   * 严格模式：只保留真正命中错误关键词的行，抽不到就返回空串，绝不回退首行。
+   *
+   * 用于「判断这段输出里到底有没有真实报错」的场景。默认的非严格模式会退化成
+   * 首行可读文本，而验收成功时的首行固定是命令本身（`$ npm test` 正好 10 个字符），
+   * 拿它当"有没有报错"的判据会让闸门恒真、写成死代码。
+   */
+  strict?: boolean
+}
+
 /** 从报错原文里抽关键行，去掉噪音（空行、进度条、纯路径堆栈）。 */
-export function extractErrorDigest(raw: string | null, maxLines = 6): string {
+export function extractErrorDigest(
+  raw: string | null,
+  maxLines = 6,
+  options: ExtractDigestOptions = {}
+): string {
   if (!raw) return ''
   const seen = new Set<string>()
   const picked: string[] = []
@@ -44,12 +59,92 @@ export function extractErrorDigest(raw: string | null, maxLines = 6): string {
     picked.push(cleaned)
     if (picked.length >= maxLines) break
   }
-  // 抽不到关键行时退化成首段非空文本，别把最有价值的信息丢掉
-  if (picked.length === 0) {
+  // 严格模式：没有错误关键词就是"没有报错"，不回退首行（否则闸门恒真）
+  if (picked.length === 0 && !options.strict) {
+    // 非严格模式：抽不到关键行时退化成首段非空文本，别把最有价值的信息丢掉
     const first = raw.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length >= 8)
     if (first) picked.push(first.slice(0, 200))
   }
   return picked.join('\n')
+}
+
+/** 定时任务重试时写进 run.summary 的失败段标记。 */
+const VERIFY_FAILURE_MARK = /^验收失败（第 \d+ 次）：/
+
+/**
+ * 从 run.summary 里取出「首轮验收失败的原始输出」。
+ *
+ * 为什么从这里取：定时任务在失败时会把自己的验收输出追加进 run.summary，
+ * 而验收通过时拿到的 result.output 只有"通过"这一件事——真正的报错不在里面。
+ * 拿通过输出抽报错，只会抽出命令行本身。返回空串表示本轮一次通过、没有踩坑记录。
+ */
+export function extractFirstVerifyFailure(summary: string | null): string {
+  if (!summary) return ''
+  const lines = summary.split(/\r?\n/)
+  const start = lines.findIndex((line) => VERIFY_FAILURE_MARK.test(line.trim()))
+  if (start < 0) return ''
+  // 失败段一直延续到下一段失败标记（或结尾）；只取第一段，它是最原始的坑
+  const rest = lines.slice(start + 1)
+  const end = rest.findIndex((line) => VERIFY_FAILURE_MARK.test(line.trim()))
+  return (end < 0 ? rest : rest.slice(0, end)).join('\n').trim()
+}
+
+export interface ScheduledLessonDraft {
+  scope: 'project'
+  projectPath: string
+  title: string
+  content: string
+  sourceTaskId: string
+  confidence: number
+}
+
+export interface DeriveScheduledLessonInput {
+  /** 任务名 */
+  name: string
+  /** 验收标准（自然语言） */
+  acceptance: string
+  /** 验收命令 */
+  verifyCommand: string
+  /** 任务工作目录 */
+  workingDir: string
+  /** 任务 id，作为经验来源标记 */
+  taskId: string
+  /** 本轮 run 的 summary（含历次「验收失败（第 N 次）」记录） */
+  runSummary: string | null
+}
+
+/**
+ * 定时任务的经验条目。返回 null 表示"这次没有可复用信息，不要写库"。
+ *
+ * 与 agentLoop 的 deriveLesson 是两条独立链路，共用同一套判据：
+ * 只有能提炼出真实报错时才写。定时任务的关键区别是——报错在 run.summary 的
+ * 失败段里，而不是在"通过时"的验收输出里（那里只有命令行本身）。
+ */
+export function deriveScheduledLesson(input: DeriveScheduledLessonInput): ScheduledLessonDraft | null {
+  const acceptance = input.acceptance.trim()
+  const verify = input.verifyCommand.trim()
+  if (!acceptance && !verify) return null
+  // 只从本轮失败重试记录里取真实报错；一次通过的任务没有踩坑，不写经验。
+  const failureOutput = extractFirstVerifyFailure(input.runSummary)
+  // 严格模式：抽不到错误关键词就返回空串，绝不回退成命令行
+  const digest = extractErrorDigest(failureOutput, 6, { strict: true })
+  if (!digest) return null
+  const lines = [
+    `任务：${input.name}`,
+    acceptance ? `验收标准：${acceptance}` : '',
+    verify ? `验收命令：${verify}` : '',
+    `首轮验收失败的真实报错：\n${digest}`,
+    `【收尾】改动后必须重跑 ${verify || '验收命令'} 才算完成。`
+  ].filter(Boolean)
+  return {
+    scope: 'project',
+    projectPath: input.workingDir,
+    title: `已完成：${input.name}`,
+    content: lines.join('\n'),
+    sourceTaskId: input.taskId,
+    // 低于 agentLoop 的真踩坑经验（0.85），避免抢占注入额度
+    confidence: 0.6
+  }
 }
 
 /**

@@ -11,11 +11,38 @@ import type { ContentBlock, Message } from '../../shared/types'
 vi.mock('electron', () => ({ app: { getPath: () => 'C:\\UserData\\shangbo-agent' } }))
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
-const { settingOverrides, streamScripts, updateCalls, inserted } = vi.hoisted(() => ({
+const { settingOverrides, streamScripts, updateCalls, inserted, lessonUpserts, execQueue } = vi.hoisted(() => ({
   settingOverrides: {} as Record<string, unknown>,
   streamScripts: [] as Array<(req: any) => AsyncGenerator<any>>,
   updateCalls: [] as Array<{ id: string; patch: any }>,
-  inserted: [] as unknown as any[]
+  inserted: [] as unknown as any[],
+  lessonUpserts: [] as unknown as any[],
+  execQueue: [] as Array<{ ok: boolean; stdout?: string; stderr?: string }>
+}))
+
+/* 验收命令执行走 node:child_process.exec（agentLoop 内动态 import）。
+ * 这里按队列返回成功/失败，用来真实复现「首轮失败 → 重试 → 通过」链路。 */
+vi.mock('node:child_process', () => ({
+  exec: (
+    _cmd: string,
+    _opts: unknown,
+    cb: (err: Error | null, stdout?: string, stderr?: string) => void
+  ) => {
+    const next = execQueue.shift() ?? { ok: false, stderr: '__no_more_exec_queued__' }
+    if (next.ok) {
+      cb(null, next.stdout ?? '', next.stderr ?? '')
+      return
+    }
+    const err = new Error(next.stderr ?? 'command failed') as Error & {
+      stdout?: string
+      stderr?: string
+      code?: number
+    }
+    err.stdout = next.stdout ?? ''
+    err.stderr = next.stderr ?? ''
+    err.code = 1
+    cb(err)
+  }
 }))
 
 vi.mock('../settings', () => ({
@@ -58,7 +85,9 @@ vi.mock('../autonomous/store', () => ({
   lessonForTask: () => undefined,
   listLessons: () => [],
   markLessonsUsed: () => {},
-  upsertLesson: () => {}
+  upsertLesson: (lesson: any) => {
+    lessonUpserts.push(lesson)
+  }
 }))
 
 vi.mock('../tools', () => ({
@@ -148,6 +177,8 @@ beforeEach(() => {
   streamScripts.length = 0
   updateCalls.length = 0
   inserted.length = 0
+  lessonUpserts.length = 0
+  execQueue.length = 0
   streamMock.mockClear()
   baseSettings()
   ;(globalThis as any).__path = []
@@ -389,18 +420,145 @@ describe('经验打法注入链路 (pitfalls 端到端)', () => {
     expect(flat).toContain('九成是口径')
   })
 
-  it('闲聊短句即使含泛化词也不注入执行打法', async () => {
+  /* 回归：substantive 门控曾把真实多轮排障里的短纠错句全部拦死。
+   * 这些句子都短于 8 字且不含动作动词，但它们是排障中最常见的一轮输入，
+   * 被静默丢弃等于打法在真实运行时永不生效。 */
+  it.each([
+    ['还是不对', '先证伪'],
+    ['文件乱码了', '编码'],
+    ['统计金额少钱了', '口径'],
+    ['布局挤压重叠', '先量'],
+    ['编译报错了', '抢同一目录'],
+    ['没解决', '先证伪']
+  ])('短纠错句「%s」也能注入对应打法（不被 8 字门槛拦死）', async (text, marker) => {
     baseSettings()
-    // 长度 < 8 且无动作意图 → substantive 为 false，不应注入
+    const flat = await runAndCapture(text, 'chat')
+    expect(flat).toContain(marker)
+  })
+
+  it('不含任何触发词的闲聊不注入（门控没有被放成"永远注入"）', async () => {
+    baseSettings()
     const flat = await runAndCapture('这是啥', 'chat')
     expect(flat).not.toContain('九成是口径')
     expect(flat).not.toContain('先验证你的验证手段')
+    expect(flat).not.toContain('先证伪')
   })
 
-  it('只命中泛化词（不对）时不抢领域打法，且短句不注入', async () => {
+  it('短句但确实命中触发词时才注入，泛泛的"这不对"不抢领域打法', async () => {
     baseSettings()
+    // "这不对"不含 pitfalls 任何触发词（触发词是"还是不对"），应保持不注入
     const flat = await runAndCapture('这不对', 'chat')
     expect(flat).not.toContain('先证伪')
     expect(flat).not.toContain('先验证你的验证手段')
+    expect(flat).not.toContain('九成是口径')
+  })
+})
+
+/* 许愿模式自愈链路的端到端回归：
+ * 首轮验收失败 → 重试 → 通过 → 写经验库。
+ * 断言两件过去做不到的事：
+ * ① 写库内容来自首轮真实报错（firstVerifyError），而不是一句"通过验收"空话；
+ * ② modifiedFiles 只含真正写成功的路径，写入失败/补丁未命中的不算改动。 */
+describe('自愈写库链路 (首轮报错 + 写入成功过滤)', () => {
+  it('首轮失败重试通过后，写入首轮真实报错且只记成功写入的文件', async () => {
+    Object.assign(settingOverrides, {
+      'agent.wish.evolve': true,
+      'agent.wish.verifyCommand': 'npm test',
+      // 必须给够重试额度：verifyRetries=1 时首轮失败后就不再有验收机会
+      'agent.wish.verifyRetries': 3
+    })
+    execQueue.length = 0
+    // 第 1 次验收：真实失败（这是唯一该被记进经验库的报错）
+    execQueue.push({
+      ok: false,
+      stdout: '$ npm test',
+      stderr: 'Error: Cannot find module ./token'
+    })
+    // 第 2 次验收：通过
+    execQueue.push({ ok: true, stdout: 'Test Files 105 passed (105)' })
+
+    const userMessage = makeUserMessage('u1', '修好登录并跑通验收')
+    ;(globalThis as any).__path = [userMessage]
+
+    // 第 1 轮：不给工具 → 触发验收 → 失败
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '先看看' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+    // 第 2 轮：两次写文件，一次成功一次失败（补丁未命中）
+    streamScripts.push(async function* () {
+      yield { type: 'tool_use', id: 'w1', name: 'patch_file', input: { path: 'src/auth.ts' } }
+      yield { type: 'tool_use', id: 'w2', name: 'patch_file', input: { path: 'src/never-written.ts' } }
+      yield { type: 'stop', reason: 'stop' }
+    })
+    // 第 3 轮：不给工具 → 触发验收 → 通过 → 写库
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '修好了' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+
+    const invokeTool = vi.fn(async (...args: any[]) => {
+      const call = args[2] as { id: string }
+      if (call.id === 'w2') {
+        // 补丁未命中：真实的失败写入
+        return { content: 'patch_file 未找到匹配内容', isError: true }
+      }
+      return { content: '已写入', isError: false }
+    })
+
+    await runAgentLoop(
+      { ...baseHooks(), invokeTool } as any,
+      'run-evolve-1',
+      { ...baseConversation },
+      userMessage,
+      { providerId: 'p1', model: 'mock-model' },
+      (() => {}) as any,
+      new AbortController(),
+      { effectiveMode: 'wish' }
+    )
+
+    // 必须真的写了经验库（否则下面的断言全是空转）
+    expect(lessonUpserts).toHaveLength(1)
+    const lesson = lessonUpserts[0] as { title: string; content: string; confidence: number }
+
+    // ① 内容来自首轮真实报错，不是"通过验收"空话
+    expect(lesson.content).toContain('Cannot find module')
+    expect(lesson.content).toContain('首轮真实报错')
+    expect(lesson.content).not.toContain('成功通过验收')
+    expect(lesson.confidence).toBe(0.85)
+
+    // ② 只记真正写成功的文件：失败的那条不能出现
+    expect(lesson.content).toContain('src/auth.ts')
+    expect(lesson.content).not.toContain('src/never-written.ts')
+  })
+
+  it('一次通过且没改文件时不写库（避免模板噪音占满注入额度）', async () => {
+    Object.assign(settingOverrides, {
+      'agent.wish.evolve': true,
+      'agent.wish.verifyCommand': 'npm test',
+      'agent.wish.verifyRetries': 3
+    })
+    execQueue.length = 0
+    execQueue.push({ ok: true, stdout: 'Test Files 105 passed (105)' })
+
+    const userMessage = makeUserMessage('u1', '检查一下项目状态')
+    ;(globalThis as any).__path = [userMessage]
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '看完了' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+
+    await runAgentLoop(
+      baseHooks() as any,
+      'run-evolve-2',
+      { ...baseConversation },
+      userMessage,
+      { providerId: 'p1', model: 'mock-model' },
+      (() => {}) as any,
+      new AbortController(),
+      { effectiveMode: 'wish' }
+    )
+
+    expect(lessonUpserts).toHaveLength(0)
   })
 })

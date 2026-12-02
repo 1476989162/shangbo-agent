@@ -35,6 +35,19 @@ describe('会话经验提炼 (pitfalls)', () => {
     expect(matchPitfallPlaybook('   ')).toBe('')
   })
 
+  it('「统计」「符号」这类单字不再误伤普通提问', () => {
+    // 回归：曾经"统计代码行数"会抢到 SQL 口径打法、"特殊符号怎么转义"会抢到构建打法。
+    // 单字触发词误伤面太大，只保留明确指向错误的组合说法。
+    expect(matchPitfallPlaybook('统计一下代码行数')).toBe('')
+    expect(matchPitfallPlaybook('代码多少行统计一下')).toBe('')
+    expect(matchPitfallPlaybook('特殊符号怎么转义')).toBe('')
+    expect(matchPitfallPlaybook('这个符号是什么意思')).toBe('')
+    // 指向真实错误时仍要命中
+    expect(matchPitfallPlaybook('统计金额少钱了')).toContain('口径')
+    expect(matchPitfallPlaybook('报表数字不对')).toContain('口径')
+    expect(matchPitfallPlaybook('编译报未解析符号')).toContain('抢同一目录')
+  })
+
   it('具体领域词优先于泛化验证词，不被优先级劫持', () => {
     // 同时含"金额"与"验证"：应命中口径类，而不是验证类
     expect(matchPitfallPlaybook('金额统计不对，修好后再跑通验证')).toContain('口径')

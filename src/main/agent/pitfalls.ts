@@ -29,8 +29,25 @@ export interface PitfallPlaybook {
 export const PITFALL_PLAYBOOKS: PitfallPlaybook[] = [
   {
     // 具体领域规则优先于泛化的"验证"类，避免被泛化词抢走命中。
+    // 触发词必须带语境：「统计」单字会误伤"统计代码行数"这类普通提问，
+    // 因此只用"统计不对/统计少/统计错"这类明确指向数字错误的说法。
     id: 'data-boundary',
-    triggers: ['统计', '金额', '汇总', '对账', '报表', '少钱', '库存', '余额', '数据不对', '口径'],
+    triggers: [
+      '金额',
+      '汇总',
+      '对账',
+      '报表',
+      '少钱',
+      '库存',
+      '余额',
+      '数据不对',
+      '口径',
+      '统计不对',
+      '统计少',
+      '统计错',
+      '算错',
+      '数字不对'
+    ],
     evidence:
       '人工核实：AI 自述根因集中在口径层。原文例：产品入库单 INNER JOIN 供应商导致主表查不到；报表只统计记账标志=2；整行照抄运输单旧年月；看板把全局"生产状态"当当前工序状态',
     body: [
@@ -58,8 +75,20 @@ export const PITFALL_PLAYBOOKS: PitfallPlaybook[] = [
     ].join('\n')
   },
   {
+    // 「符号」单字会误伤"特殊符号怎么转义""这个符号是什么意思"这类普通提问，
+    // 只保留明确指向构建/链接错误的组合说法。
     id: 'shared-artifact',
-    triggers: ['未解析', '符号', '增量编译', '链接错误', '构建失败', '编译报错', 'cargo', '热更新'],
+    triggers: [
+      '未解析',
+      '未解析符号',
+      '链接错误',
+      '增量编译',
+      '构建失败',
+      '编译报错',
+      '编译失败',
+      'cargo',
+      '热更新'
+    ],
     evidence:
       '人工核实：tauri dev 的 cargo 与 cargo test 抢同一个 target/debug 增量缓存，产生大批假的"未解析符号"；venv 被锁删不掉；dev server 与构建同时写 dist',
     body: [
