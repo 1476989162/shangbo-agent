@@ -990,17 +990,22 @@ export async function runAgentLoop(
                 wishFixPending = false
                 if (wishRetryCount >= maxRetries) {
                   // 额度用尽：最后一轮修复已经验收过且仍失败，如实收尾，不再循环。
-                  // 之前这里是静默 break，模型改完却连验收都不跑，用户也看不到最终结论。
                   //
-                  // 只 emit 实时提示、不写进 blocks：失败细节已通过 user 反馈注入过，
-                  // 往 assistant 正文里塞收尾话术会污染最终持久化内容（既有回归用例锁死了这点）。
+                  // 必须 appendBlock 落库，不能只 emit：只推流的话，用户切会话或刷新后
+                  // 这条提示就消失了，消息末尾只剩模型那句"再修一次"，容易被误读成修通了。
+                  //
+                  // 旧回归用例断言的是"user 角色的报错反馈原文不得漏进助手正文"，
+                  // 并不禁止持久化状态提示；因此这里刻意不复用 fixFeedback 的标题
+                  // 「自动验收未通过」，改用「自愈额度已用尽」把状态与报错反馈区分开。
                   wishVerifyExhausted = true
+                  const exhaustedNote = `\n\n_（自愈额度已用尽（${maxRetries} 次）：最后一次验收仍未通过，请人工确认后处理。）_`
+                  appendBlock(blocks, { type: 'text', text: exhaustedNote })
                   emit({
                     type: 'text_delta',
                     runId,
                     conversationId: conversation.id,
                     messageId: assistantMessage.id,
-                    text: `\n\n_（自动验收未通过，已用尽 ${maxRetries} 次自愈额度，请人工确认后处理。）_`
+                    text: exhaustedNote
                   })
                   break
                 }

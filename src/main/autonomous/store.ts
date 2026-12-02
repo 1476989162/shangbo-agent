@@ -491,32 +491,54 @@ const STOP_WORDS = new Set([
 /**
  * 从当前任务文本里抽关键词，用于相关性加分。
  *
- * 中文没有空格分词，整段切片（"升级经验库召回排序逻辑"）永远匹配不上
- * 另一条经验的标题（"经验库召回排序改造"），等于关键词加分成死代码。
- * 因此对中文段额外生成相邻二字 bigram：匹配走 includes，bigram 足以覆盖同主题。
+ * 两个必须分开处理的点：
+ * 1. 中文没有空格分词，整段切片（"升级经验库召回排序逻辑"）永远匹配不上
+ *    另一条经验的标题（"经验库召回排序改造"），等于关键词加分成死代码，
+ *    因此对汉字段生成相邻二字 bigram。
+ * 2. 汉字段与拉丁字段必须分别提取。若合在同一字符类里，中英混排
+ *    （"修一下agentLoop的verifyRetries"）会整段进汉字分支，英文标识符被切成
+ *    ag/ge/en/nt 两字母碎片，既抽不出真标识符，还会误命中其他经验的正文。
+ *
+ * 英文一律转小写：问句写 sql / vite，经验标题写 SQL / Vite，否则永远匹配不到。
  */
 export function extractLessonKeywords(text: string): string[] {
   if (!text) return []
   const words = new Set<string>()
-  const HAN = /\p{Script=Han}/u
-  for (const raw of text.split(/[^\p{Script=Han}\p{L}\p{N}_]+/u)) {
-    const seg = raw.trim()
-    if (seg.length < 2) continue
-    if (STOP_WORDS.has(seg.toLowerCase())) continue
-    if (!HAN.test(seg)) {
-      // 纯英文/数字标识符：整词就是最好的关键词
-      words.add(seg)
-    } else {
-      // 中文段：整段（短词直接可用）+ 全部相邻二字组合
-      words.add(seg)
-      for (let i = 0; i + 1 < seg.length; i++) {
-        const bigram = seg.slice(i, i + 2)
+  // 只按「连续汉字」与「连续拉丁字母/数字/下划线」两类 token 切分
+  const tokens = text.match(/\p{Script=Han}+|[\p{Script=Latin}\p{N}_]+/gu) ?? []
+  for (const token of tokens) {
+    if (/\p{Script=Han}/u.test(token)) {
+      if (token.length < 2) continue
+      if (STOP_WORDS.has(token)) continue
+      // 整段（短词可直接命中）+ 全部相邻二字组合
+      words.add(token)
+      for (let i = 0; i + 1 < token.length; i++) {
+        const bigram = token.slice(i, i + 2)
         if (!STOP_WORDS.has(bigram)) words.add(bigram)
       }
+    } else {
+      const word = token.toLowerCase()
+      if (word.length < 2) continue
+      if (STOP_WORDS.has(word)) continue
+      words.add(word)
     }
     if (words.size >= 64) break
   }
   return Array.from(words)
+}
+
+/**
+ * 缓存指纹：只用稳定关键词（中文二字组 + 小写英文词），不含整段中文长句。
+ *
+ * 保留整段中文只对"匹配"有价值，放进 key 会让每句措辞都产生新条目、把缓存打满。
+ * 注意这是 best-effort 复用：两句措辞差异较大时仍会各生成一个 key，
+ * 结果只是没命中缓存（重新查库+重排），不影响召回正确性。
+ */
+function lessonKeywordFingerprint(query: string): string {
+  const stable = extractLessonKeywords(query).filter((w) =>
+    /\p{Script=Han}/u.test(w) ? w.length === 2 : true
+  )
+  return stable.sort().slice(0, 24).join('|')
 }
 
 export interface RankLessonsOptions {
@@ -539,8 +561,9 @@ export function rankLessons(lessons: Lesson[], options: RankLessonsOptions = {})
     let score = lesson.confidence
     if (isTemplateLesson(lesson)) score -= TEMPLATE_PENALTY
     if (keywords.length > 0) {
-      const title = lesson.title ?? ''
-      const content = lesson.content ?? ''
+      // 统一小写后匹配：问句写 sql / vite，标题写 SQL / Vite 才能命中
+      const title = (lesson.title ?? '').toLowerCase()
+      const content = (lesson.content ?? '').toLowerCase()
       let hits = 0
       for (const kw of keywords) {
         if (title.includes(kw)) hits += 3
@@ -612,11 +635,10 @@ const lessonsCache = new Map<string, { at: number; data: Lesson[] }>()
 const LESSONS_CACHE_TTL_MS = 5 * 60_000
 function lessonsCacheKey(projectPath: string, limit: number, query = ''): string {
   // query 必须进 key：不同任务的排序结果不同，混用会把 A 任务的召回喂给 B 任务。
-  // 但直接用原文会让每个新句子都成为新 key，缓存等于没有（上限 50 立刻被打满）。
-  // 这里用「排序后的关键词集合」做指纹：同主题任务复用，异主题隔离。
-  const fingerprint = query
-    ? extractLessonKeywords(query).sort().slice(0, 16).join('|')
-    : ''
+  // 但直接用原文会让每个新句子都成为新 key，缓存等于没有（上限 50 立刻被打满），
+  // 所以用稳定关键词指纹。这只是 best-effort：措辞差异大时仍会各存一份，
+  // 后果仅是不命中缓存（多查一次库+重排），不影响召回正确性。
+  const fingerprint = query ? lessonKeywordFingerprint(query) : ''
   return `${projectPath}::${limit}::${fingerprint}`
 }
 function getCachedLessons(projectPath: string, limit: number, query = ''): Lesson[] | null {

@@ -633,6 +633,66 @@ describe('自愈写库链路 (首轮报错 + 写入成功过滤)', () => {
     expect(streamScripts).toHaveLength(1)
   })
 
+  /* 回归：耗尽提示过去只 emit 不 appendBlock，刷新/切会话后就消失，
+   * 消息末尾只剩模型那句"再修一次"，容易被误读成修通了。
+   * 这里断言它必须真的写进持久化的 blocks。 */
+  it('自愈额度用尽时，提示必须落库（不能只推流）', async () => {
+    Object.assign(settingOverrides, {
+      'agent.wish.evolve': true,
+      'agent.wish.verifyCommand': 'npm test',
+      'agent.wish.verifyRetries': 1
+    })
+    execQueue.length = 0
+    execQueue.push({ ok: false, stdout: '$ npm test', stderr: 'Error: first failure' })
+    execQueue.push({ ok: false, stdout: '$ npm test', stderr: 'Error: still failing' })
+
+    const userMessage = makeUserMessage('u1', '修好登录并跑通验收')
+    ;(globalThis as any).__path = [userMessage]
+
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '先看看' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+    streamScripts.push(async function* () {
+      yield { type: 'tool_use', id: 'w1', name: 'patch_file', input: { path: 'src/auth.ts' } }
+      yield { type: 'stop', reason: 'stop' }
+    })
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '再修一次' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+
+    const events: any[] = []
+    await runAgentLoop(
+      baseHooks() as any,
+      'run-exhausted-persist',
+      { ...baseConversation },
+      userMessage,
+      { providerId: 'p1', model: 'mock-model' },
+      ((e: any) => events.push(e)) as any,
+      new AbortController(),
+      { effectiveMode: 'wish' }
+    )
+
+    const lastUpdate = updateCalls[updateCalls.length - 1]
+    const persistedTexts = (lastUpdate.patch.blocks as ContentBlock[])
+      .filter((b) => b.type === 'text')
+      .map((b) => (b as { text: string }).text)
+      .join('\n')
+
+    // ① 落库：刷新后仍能看到
+    expect(persistedTexts).toContain('自愈额度已用尽')
+    // ② 流式与落库一致：推流里也有同一句
+    const streamedText = events
+      .filter((e) => e.type === 'text_delta')
+      .map((e) => e.text)
+      .join('')
+    expect(streamedText).toContain('自愈额度已用尽')
+    // ③ 但报错反馈原文仍不得漏进助手正文（旧约束不能被破坏）
+    expect(persistedTexts).not.toContain('自动验收未通过')
+    expect(persistedTexts).not.toContain('still failing')
+  })
+
   it('一次通过且没改文件时不写库（避免模板噪音占满注入额度）', async () => {
     Object.assign(settingOverrides, {
       'agent.wish.evolve': true,
