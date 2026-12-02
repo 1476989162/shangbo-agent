@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from 'node:path'
 import { z } from 'zod'
-import type { ContentBlock } from '../../shared/types'
+import type { ContentBlock, ToolResultImage } from '../../shared/types'
 import type { CompletionRequest, LLMMessage, StreamChunk, ToolSchema } from '../providers/types'
 import { callSignature, detectStuck, type ToolRecord } from './loopGuard'
 
@@ -72,7 +72,7 @@ export interface SubagentCallbacks {
     call: { id: string; name: string; input: unknown },
     /** 子任务实际工作目录（worktree 隔离时是独立路径，原地跑时是 scope）。 */
     workDir: string | null
-  ): Promise<{ content: string; isError: boolean; image?: { mimeType: string; dataUrl: string } }>
+  ): Promise<{ content: string; isError: boolean; image?: ToolResultImage }>
   /**
    * 写任务隔离：在独立 worktree 里跑，返回收尾函数。只读任务返回 null 原地跑。
    * finalize 负责判定脏净：干净则回收并说明，脏则保留分支与路径给人验收。

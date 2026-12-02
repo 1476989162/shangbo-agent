@@ -37,6 +37,22 @@ export interface ArtifactItem {
   size?: number
 }
 
+const MAX_VIEWER_TABS = 8
+
+function evictOverflowTabs(list: WorkbenchTab[], activeId: string): void {
+  while (list.length > MAX_VIEWER_TABS) {
+    const victim = list.findIndex((t) => t.id !== activeId && t.kind !== 'new-tab')
+    if (victim < 0) break
+    list.splice(victim, 1)
+  }
+}
+
+function imageTabId(src: string): string {
+  // 避免把数 MB 的 base64 dataUrl 整串塞进 tab.id 造成重复驻留
+  if (src.length <= 160) return `img:${src}`
+  return `img:len:${src.length}:${src.slice(0, 32)}:${src.slice(-32)}`
+}
+
 export const useViewerStore = defineStore('viewer', () => {
   const isOpen = ref(false)
   const collapsed = ref(false)
@@ -87,6 +103,7 @@ export const useViewerStore = defineStore('viewer', () => {
 
     tabs.value.push(newTab)
     activeTabId.value = newTab.id
+    evictOverflowTabs(tabs.value, activeTabId.value)
   }
 
   function openTab(tab: WorkbenchTab): void {
@@ -100,6 +117,7 @@ export const useViewerStore = defineStore('viewer', () => {
     } else {
       tabs.value.push(tab)
       activeTabId.value = tab.id
+      evictOverflowTabs(tabs.value, activeTabId.value)
     }
   }
 
@@ -122,6 +140,9 @@ export const useViewerStore = defineStore('viewer', () => {
   function close(): void {
     isOpen.value = false
     error.value = null
+    // 关闭工作台时释放网页预览与大内容标签，避免下次打开复活多余跨域 iframe 进程或钉住大图/大文件内存
+    tabs.value = tabs.value.filter((t) => t.kind === 'new-tab')
+    activeTabId.value = tabs.value[0]?.id ?? ''
   }
 
   function toggleCollapsed(): void {
@@ -131,7 +152,7 @@ export const useViewerStore = defineStore('viewer', () => {
   /** 聊天里的图片：直接看，不走 file 通道。 */
   function openImage(title: string, src: string): void {
     openTab({
-      id: `img:${src}`,
+      id: imageTabId(src),
       kind: 'image',
       title,
       dataUrl: src

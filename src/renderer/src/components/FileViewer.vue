@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import DOMPurify from 'dompurify'
 import { useViewerStore, type WorkbenchTabKind } from '../stores/viewer'
 import { useChatStore } from '../stores/chat'
-import { renderMarkdown, highlighterReady } from '../lib/markdown'
+import { renderMarkdown, highlighterReady, highlighterVersion } from '../lib/markdown'
 import { truncateGitDiff } from '../lib/diffTruncate'
 import { isDark } from '../lib/theme'
 import { t } from '../i18n'
@@ -303,9 +303,9 @@ const isMarkdown = computed(() => {
 
 const renderedMarkdown = computed(() => {
   if (!isMarkdown.value) return ''
-  // 高亮器异步就绪后自动补高亮：显式读取 highlighterReady 建立依赖，
-  // 与 MarkdownBlock 的 refreshKey 机制同理。
+  // 高亮器单语言按需就绪后自动补高亮：显式读取 highlighterReady 与 highlighterVersion 建立依赖。
   void highlighterReady.value
+  void highlighterVersion.value
   // 跟随实际主题：切深浅色时代码高亮同步重渲染
   return renderMarkdown(viewer.activeTab?.text ?? '', { highlight: true, dark: isDark.value })
 })

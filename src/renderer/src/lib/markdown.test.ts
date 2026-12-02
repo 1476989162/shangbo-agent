@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  ensureLanguageLoaded,
+  getLoadedHighlightLangs,
   handleViewerLinkClick,
   highlighterReady,
   preloadHighlighter,
+  resolveHighlightLang,
   resolveViewerRelPath
 } from './markdown'
 
@@ -93,9 +96,17 @@ describe('handleViewerLinkClick 点击委托', () => {
   })
 })
 
-describe('preloadHighlighter 按需 bundle', () => {
-  it('shiki/core + 25 语言可初始化并高亮 TS', async () => {
-    const highlighter = await preloadHighlighter()
+describe('preloadHighlighter 与单语言懒加载', () => {
+  it('resolveHighlightLang 归一化常见语言别名并拒绝未知语言', () => {
+    expect(resolveHighlightLang('ts')).toBe('typescript')
+    expect(resolveHighlightLang('PY')).toBe('python')
+    expect(resolveHighlightLang('sh')).toBe('bash')
+    expect(resolveHighlightLang('yml')).toBe('yaml')
+    expect(resolveHighlightLang('unknown-lang-xyz')).toBeNull()
+  })
+
+  it('shiki/core 按单语言动态加载，不把未用到的语言一并编进内存', async () => {
+    const highlighter = await preloadHighlighter(['typescript'])
     expect(highlighter).not.toBeNull()
     expect(highlighterReady.value).toBe(true)
     const html = highlighter!.codeToHtml('const x: number = 1', {
@@ -104,5 +115,11 @@ describe('preloadHighlighter 按需 bundle', () => {
     })
     expect(html).toContain('shiki')
     expect(html).toContain('const')
+    expect(getLoadedHighlightLangs()).toContain('typescript')
+    expect(getLoadedHighlightLangs()).not.toContain('dockerfile')
+
+    await ensureLanguageLoaded('py')
+    expect(getLoadedHighlightLangs()).toContain('python')
+    expect(getLoadedHighlightLangs()).not.toContain('dockerfile')
   }, 60_000)
 })

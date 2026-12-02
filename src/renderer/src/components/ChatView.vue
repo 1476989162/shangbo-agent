@@ -29,7 +29,26 @@ const pinnedToBottom = ref(true)
 const exportHint = ref<string | null>(null)
 let exportTimer: ReturnType<typeof setTimeout> | null = null
 
+const INITIAL_VISIBLE_MESSAGES = 24
+const LOAD_MORE_STEP = 24
+
 const path = computed(() => store.activePath)
+const visibleLimit = ref(INITIAL_VISIBLE_MESSAGES)
+const hiddenMessageCount = computed(() => Math.max(0, path.value.length - visibleLimit.value))
+const visiblePath = computed(() =>
+  hiddenMessageCount.value > 0 ? path.value.slice(-visibleLimit.value) : path.value
+)
+
+async function loadEarlierMessages(): Promise<void> {
+  const el = scrollEl.value
+  const prevHeight = el?.scrollHeight ?? 0
+  const prevTop = el?.scrollTop ?? 0
+  visibleLimit.value += LOAD_MORE_STEP
+  await nextTick()
+  if (el) {
+    el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+  }
+}
 
 const lastAssistantId = computed(() => {
   for (let index = path.value.length - 1; index >= 0; index--) {
@@ -52,15 +71,18 @@ function branchInfo(message: Message): BranchInfo | null {
   return getBranchInfo(message, childrenByParentId.value)
 }
 
-/** 用最后一条消息的内容长度作为滚动触发器，避免对整个消息树做深度侦听。 */
+/** 用最后一条消息尾部块长度做 O(1) 滚动触发器，避免长消息每来一个 token 就遍历全量 500+ 块。 */
 const contentTick = computed(() => {
   const last = path.value[path.value.length - 1]
-  if (!last) return 0
-  return last.blocks.reduce((total, block) => {
-    if (block.type === 'text' || block.type === 'reasoning') return total + block.text.length
-    if (block.type === 'tool_result') return total + block.content.length
-    return total
-  }, 0)
+  if (!last) return '0'
+  const count = last.blocks.length
+  const tail = last.blocks[count - 1]
+  let tailLen = 0
+  if (tail) {
+    if (tail.type === 'text' || tail.type === 'reasoning') tailLen = tail.text.length
+    else if (tail.type === 'tool_result') tailLen = tail.content.length
+  }
+  return `${last.id}:${count}:${tailLen}`
 })
 
 let smoothScrolling = false
@@ -95,27 +117,51 @@ function scrollToBottomSmooth(): void {
   }, 400)
 }
 
-/**
- * 首次挂载或切换会话时，Markdown、图片和折叠活动行可能在同一轮内继续改变高度。
- * 只在 nextTick 后滚一次会停在“旧高度”的底部；等两帧再按最终高度同步一次。
- */
-async function scrollToBottomAfterLayout(): Promise<void> {
-  await nextTick()
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-  scrollToBottom()
+let pendingScrollRaf1: number | null = null
+let pendingScrollRaf2: number | null = null
+
+function cancelPendingScroll(): void {
+  if (pendingScrollRaf1 !== null) {
+    cancelAnimationFrame(pendingScrollRaf1)
+    pendingScrollRaf1 = null
+  }
+  if (pendingScrollRaf2 !== null) {
+    cancelAnimationFrame(pendingScrollRaf2)
+    pendingScrollRaf2 = null
+  }
 }
 
-watch([contentTick, () => path.value.length], async () => {
+/**
+ * 合并同一渲染周期内的滚动请求：流式高频增量复用单个动画帧，避免每个 token
+ * 堆叠多次强制重排（减少渲染进程与 GPU 进程无谓合成开销）。
+ */
+function scrollToBottomAfterLayout(twoFrames = false): void {
+  if (pendingScrollRaf1 !== null || pendingScrollRaf2 !== null) return
+  pendingScrollRaf1 = requestAnimationFrame(() => {
+    pendingScrollRaf1 = null
+    if (!twoFrames) {
+      if (pinnedToBottom.value) scrollToBottom()
+      return
+    }
+    pendingScrollRaf2 = requestAnimationFrame(() => {
+      pendingScrollRaf2 = null
+      if (pinnedToBottom.value) scrollToBottom()
+    })
+  })
+}
+
+watch([contentTick, () => path.value.length], () => {
   if (!pinnedToBottom.value) return
-  await scrollToBottomAfterLayout()
+  scrollToBottomAfterLayout(false)
 })
 
 watch(
   () => store.activeConversationId,
-  async () => {
+  () => {
+    visibleLimit.value = INITIAL_VISIBLE_MESSAGES
     pinnedToBottom.value = true
-    await scrollToBottomAfterLayout()
+    cancelPendingScroll()
+    scrollToBottomAfterLayout(true)
   }
 )
 
@@ -141,6 +187,7 @@ async function exportConversation(): Promise<void> {
 
 onBeforeUnmount(() => {
   if (exportTimer) clearTimeout(exportTimer)
+  cancelPendingScroll()
 })
 
 /** 项目目录按钮上显示的短名：取路径最后一段，未绑定时提示选择。 */
@@ -370,10 +417,15 @@ const capabilities = [
           </div>
         </section>
 
-        <!-- 正常对话消息流 (时间正序，提问在上，回答紧随其后) -->
+        <!-- 正常对话消息流 (时间正序，提问在上，回答紧随其后；长会话窗口化分页加载) -->
         <template v-else>
+          <div v-if="hiddenMessageCount > 0" class="load-earlier-row">
+            <button class="btn btn-ghost tiny load-earlier-btn" @click="loadEarlierMessages">
+              加载更早的 {{ Math.min(hiddenMessageCount, LOAD_MORE_STEP) }} 条消息（共 {{ hiddenMessageCount }} 条未展开）
+            </button>
+          </div>
           <MessageItem
-            v-for="message in path"
+            v-for="message in visiblePath"
             :key="message.id"
             :message="message"
             :is-last="message.id === lastAssistantId && !store.isStreaming"
@@ -906,6 +958,18 @@ const capabilities = [
   color: #fff;
   font-weight: 600;
   line-height: 1;
+}
+
+.load-earlier-row {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 18px;
+}
+
+.load-earlier-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
 }
 
 @media (max-width: 900px) {

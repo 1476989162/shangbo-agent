@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import { basename, isAbsolute, resolve } from 'node:path';
+import type { ToolResultImage } from '../../shared/types';
 
 export interface ToolContext {
   conversationId: string
@@ -33,7 +34,7 @@ export function resolveUserPath(context: ToolContext, path: string): string {
 export interface ToolResult {
   content: string
   isError: boolean
-  image?: { mimeType: string; dataUrl: string }
+  image?: ToolResultImage
 }
 
 export interface ToolDefinition {

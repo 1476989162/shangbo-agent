@@ -30,6 +30,7 @@ import type {
   ConversationRuntimeState,
   Message,
   MessageStatus,
+  ToolResultImage,
   Usage,
   WorkPriority
 } from '../../shared/types'
@@ -1391,7 +1392,7 @@ export class AgentRuntime {
     emit: Emitter,
     controller: AbortController,
     workingDirectory?: string | null
-  ): Promise<{ content: string; isError: boolean; image?: { mimeType: string; dataUrl: string } }> {
+  ): Promise<{ content: string; isError: boolean; image?: ToolResultImage }> {
     const wishActive = this.isWishMode(runId, conversationId)
     if (getSetting<boolean>('agent.readOnly', false) && !wishActive) {
       return { content: '当前是只读复查模式，不调用外部 MCP 服务。', isError: true }
@@ -1520,7 +1521,7 @@ export class AgentRuntime {
     controller: AbortController,
     onNotify?: (text: string) => void,
     onUsage?: (promptTokens: number, completionTokens: number, requests: number) => void
-  ): Promise<{ content: string; isError: boolean; image?: { mimeType: string; dataUrl: string } }> {
+  ): Promise<{ content: string; isError: boolean; image?: ToolResultImage }> {
     const rawTask = (call.input as { task?: unknown } | null)?.task
     const task = typeof rawTask === 'string' ? rawTask.slice(0, 200) : ''
     emit({ type: 'subagent_start', runId, conversationId, messageId, toolUseId: call.id, task })

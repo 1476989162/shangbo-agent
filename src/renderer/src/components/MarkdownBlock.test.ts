@@ -199,4 +199,45 @@ describe('MarkdownBlock 异步高亮补染', () => {
     // 这是测试环境 DOM 实现差异，不是业务行为：不断言包装层，只断言代码块本体仍在。
     expect(wrapper.find('pre').exists()).toBe(true)
   })
+
+  it('无围栏代码块的纯文本在 highlighterReady 翻转时不重复渲染', async () => {
+    highlighterReady.value = false
+    const wrapper = mount(MarkdownBlock, {
+      props: { source: '纯文本段落，没有任何代码块' }
+    })
+    mounted.push(wrapper)
+    await nextTick()
+
+    const spy = vi.mocked(renderMarkdown)
+    const callsBefore = spy.mock.calls.length
+    highlighterReady.value = true
+    await nextTick()
+    await nextTick()
+
+    expect(spy.mock.calls.length).toBe(callsBefore)
+  })
+
+  it('流式增量在 64ms 窗口内合帧节流，结束流式立即刷新', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(MarkdownBlock, {
+      props: { source: 'a', streaming: true }
+    })
+    mounted.push(wrapper)
+    await nextTick()
+
+    const spy = vi.mocked(renderMarkdown)
+    const baseCalls = spy.mock.calls.length
+
+    await wrapper.setProps({ source: 'ab' })
+    await wrapper.setProps({ source: 'abc' })
+    await wrapper.setProps({ source: 'abcd' })
+    await nextTick()
+    // 窗口内多次 delta 最多触发首帧 1 次，不会 1:1 触发 3 次重排
+    expect(spy.mock.calls.length - baseCalls).toBeLessThanOrEqual(1)
+
+    // 结束流式时立刻刷新最终内容
+    await wrapper.setProps({ source: 'abcdef', streaming: false })
+    await nextTick()
+    expect(wrapper.html()).toContain('abcdef')
+  })
 })

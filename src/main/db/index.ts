@@ -3,6 +3,8 @@ import Database from 'better-sqlite3'
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import log from 'electron-log/main'
+import { saveDataUrlImageSync } from '../storage/images'
+import type { ContentBlock } from '../../shared/types'
 
 let db: Database.Database | null = null
 let dbFilePath = ''
@@ -10,6 +12,75 @@ let dbFilePath = ''
 interface Migration {
   version: number
   sql: string
+  /** 同事务内、sql 执行后运行的迁移钩子。 */
+  afterSql?: (database: Database.Database) => void
+  /** 事务提交后执行的收尾钩子（如 VACUUM，SQLite 禁止在事务内跑 VACUUM）。 */
+  postTransaction?: (database: Database.Database) => void
+}
+
+/** v10 FTS5 纯文本提取表达式：只索引对话正文（text 块），排除海量工具原始日志与内部思考，防止 trigram 倒排索引膨胀到上百 MB。 */
+function ftsPlainTextExpr(col: string): string {
+  return `CASE WHEN json_valid(${col}) AND json_type(${col}) = 'array'
+    THEN COALESCE((
+      SELECT group_concat(
+        CASE json_extract(value, '$.type')
+          WHEN 'text' THEN json_extract(value, '$.text')
+          ELSE NULL
+        END, char(10))
+      FROM json_each(${col})), '')
+    ELSE substr(${col}, 1, 2000) END`
+}
+
+/** 把历史消息里的内联 base64 图片（含 tool_result.image 与旧 image 块）迁出到 userData/images。 */
+function offloadInlineImagesInDb(database: Database.Database): { rowsUpdated: number; imagesMoved: number } {
+  const rows = database
+    .prepare(`SELECT id, conversation_id, blocks FROM messages WHERE blocks LIKE '%"data:image/%'`)
+    .all() as { id: string; conversation_id: string; blocks: string }[]
+  if (rows.length === 0) return { rowsUpdated: 0, imagesMoved: 0 }
+
+  const updateStmt = database.prepare('UPDATE messages SET blocks = ? WHERE id = ?')
+  let rowsUpdated = 0
+  let imagesMoved = 0
+
+  for (const row of rows) {
+    let blocks: ContentBlock[]
+    try {
+      const parsed = JSON.parse(row.blocks)
+      if (!Array.isArray(parsed)) continue
+      blocks = parsed as ContentBlock[]
+    } catch {
+      continue
+    }
+
+    let changed = false
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i]
+      if (block.type === 'tool_result' && block.image?.dataUrl && !block.image.file) {
+        const saved = saveDataUrlImageSync(row.conversation_id, block.image)
+        if (saved) {
+          blocks[i] = { ...block, image: saved }
+          changed = true
+          imagesMoved++
+        }
+      } else if (block.type === 'image' && block.dataUrl && !block.file) {
+        const saved = saveDataUrlImageSync(row.conversation_id, {
+          mimeType: block.mimeType,
+          dataUrl: block.dataUrl
+        })
+        if (saved) {
+          blocks[i] = { type: 'image', mimeType: saved.mimeType, file: saved.file }
+          changed = true
+          imagesMoved++
+        }
+      }
+    }
+
+    if (changed) {
+      updateStmt.run(JSON.stringify(blocks), row.id)
+      rowsUpdated++
+    }
+  }
+  return { rowsUpdated, imagesMoved }
 }
 
 /**
@@ -323,6 +394,83 @@ const MIGRATIONS: Migration[] = [
       FROM messages AS m
       WHERE NOT EXISTS (SELECT 1 FROM messages_fts AS f WHERE f.rowid = m.rowid);
     `
+  },
+  {
+    // v10：数据库瘦身与流式零写放大。
+    // 1. 新增 tool_use_count 整型列 + 覆盖索引 idx_messages_usage_cover，getUsageStats 不再回表扫大 blocks 页；
+    // 2. 把历史 tool_result.image / image 块的内联 base64 迁出到 userData/images；
+    // 3. FTS5 改为流式期间不触发（仅 status != 'streaming' 入索引），仅索引对话正文 text 块，
+    //    且必须 DROP + 重建虚拟表以彻底清除旧版海量 trigram 段（DELETE FROM 只写 tombstone 不回收段）；
+    // 4. 事务提交后执行 VACUUM + wal_checkpoint(TRUNCATE) 同步回收主库与 WAL 文件体积。
+    version: 10,
+    sql: `
+      ALTER TABLE messages ADD COLUMN tool_use_count INTEGER;
+      DROP TRIGGER IF EXISTS trg_messages_fts_ai;
+      DROP TRIGGER IF EXISTS trg_messages_fts_ad;
+      DROP TRIGGER IF EXISTS trg_messages_fts_au;
+      DROP TRIGGER IF EXISTS trg_messages_fts_au_stream;
+      DROP TABLE IF EXISTS messages_fts;
+      CREATE VIRTUAL TABLE messages_fts USING fts5(
+        id UNINDEXED,
+        plain_text,
+        tokenize='trigram'
+      );
+    `,
+    afterSql: (database) => {
+      const moved = offloadInlineImagesInDb(database)
+      if (moved.imagesMoved > 0) {
+        log.info(`[db] v10 已迁出 ${moved.imagesMoved} 张内联图片（涉及 ${moved.rowsUpdated} 条消息）`)
+      }
+      database.exec(`
+        UPDATE messages
+        SET tool_use_count = CASE
+          WHEN json_valid(blocks) AND json_type(blocks) = 'array'
+          THEN (SELECT COUNT(*) FROM json_each(blocks) WHERE json_extract(value, '$.type') = 'tool_use')
+          ELSE 0
+        END
+        WHERE tool_use_count IS NULL;
+
+        -- 覆盖索引：getUsageStats 所需的全部列都在部分索引内，完全不回表扫大 blocks 页
+        CREATE INDEX IF NOT EXISTS idx_messages_usage_cover
+          ON messages(created_at, usage_mode, tool_use_count, usage)
+          WHERE usage IS NOT NULL;
+
+        CREATE TRIGGER trg_messages_fts_ai AFTER INSERT ON messages
+        WHEN new.status != 'streaming'
+        BEGIN
+          INSERT INTO messages_fts(rowid, id, plain_text)
+          VALUES (new.rowid, new.id, ${ftsPlainTextExpr('new.blocks')});
+        END;
+
+        CREATE TRIGGER trg_messages_fts_ad AFTER DELETE ON messages BEGIN
+          DELETE FROM messages_fts WHERE rowid = old.rowid;
+        END;
+
+        CREATE TRIGGER trg_messages_fts_au AFTER UPDATE OF blocks, status ON messages
+        WHEN new.status != 'streaming'
+        BEGIN
+          DELETE FROM messages_fts WHERE rowid = new.rowid;
+          INSERT INTO messages_fts(rowid, id, plain_text)
+          VALUES (new.rowid, new.id, ${ftsPlainTextExpr('new.blocks')});
+        END;
+
+        CREATE TRIGGER trg_messages_fts_au_stream AFTER UPDATE OF status ON messages
+        WHEN new.status = 'streaming'
+        BEGIN
+          DELETE FROM messages_fts WHERE rowid = new.rowid;
+        END;
+
+        INSERT INTO messages_fts(rowid, id, plain_text)
+        SELECT m.rowid, m.id, ${ftsPlainTextExpr('m.blocks')}
+        FROM messages AS m
+        WHERE m.status != 'streaming';
+      `)
+    },
+    postTransaction: (database) => {
+      database.pragma('wal_checkpoint(TRUNCATE)')
+      database.exec('VACUUM')
+      database.pragma('wal_checkpoint(TRUNCATE)')
+    }
   }
 ]
 
@@ -340,11 +488,13 @@ function migrate(database: Database.Database): void {
     if (applied.has(migration.version)) continue
     const run = database.transaction(() => {
       database.exec(migration.sql)
+      migration.afterSql?.(database)
       database
         .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
         .run(migration.version, Date.now())
     })
     run()
+    migration.postTransaction?.(database)
     log.info(`[db] 已应用迁移 v${migration.version}`)
   }
 }
@@ -363,6 +513,9 @@ export function getDb(): Database.Database {
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
   db.pragma('synchronous = NORMAL')
+  // 有界页缓存（4MB）+ WAL 体积封顶（8MB），防止大库读写与长轮流式写入把主进程原生内存撑高
+  db.pragma('cache_size = -4000')
+  db.pragma('journal_size_limit = 8388608')
   migrate(db)
   log.info(`[db] 已打开 ${dbFilePath}`)
   return db

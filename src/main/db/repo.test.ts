@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 
 /* 真实 SQLite 上的 repo 层行为：迁移、启动收敛、树尾定位。
    electron 用环境变量注入的临时目录替代 userData，避免碰真实库。 */
@@ -28,6 +29,7 @@ afterAll(() => {
 
 import { closeDatabase, getDb } from './index'
 import * as repo from './repo'
+import { hydrateImages, saveDataUrlImage } from '../storage/images'
 
 function ensureSchemaReady(): void {
   getDb()
@@ -252,5 +254,144 @@ describe('getUsageStats 统计口径', () => {
     )
 
     expect(repo.getUsageStats(1).toolCallsCount).toBe(2)
+  })
+})
+
+describe('v10 内存与数据库瘦身回归', () => {
+  const TINY_PNG_DATA_URL =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+  it('流式消息不触发 FTS5 索引，落定 done 后只索引正文 text 块、不索引海量工具日志', () => {
+    ensureSchemaReady()
+    const conv = repo.createConversation({ title: 'FTS 流式节流' })
+    const toolLog = `RAW_TOOL_LOG_NOISE_${'a'.repeat(500)}`
+    const msg = repo.insertMessage({
+      conversationId: conv.id,
+      parentId: null,
+      role: 'assistant',
+      status: 'streaming',
+      blocks: [
+        { type: 'text', text: '流式正文关键字Alpha' },
+        { type: 'tool_result', toolUseId: 't1', content: toolLog, isError: false }
+      ]
+    })
+
+    // streaming 期间不入 FTS5
+    const duringStream = getDb()
+      .prepare('SELECT plain_text FROM messages_fts WHERE id = ?')
+      .get(msg.id) as { plain_text: string } | undefined
+    expect(duringStream).toBeUndefined()
+
+    // 中途更新 blocks 仍为 streaming，不触发索引
+    repo.updateMessage(msg.id, {
+      blocks: [
+        { type: 'text', text: '流式正文关键字Beta' },
+        { type: 'tool_result', toolUseId: 't1', content: toolLog, isError: false }
+      ]
+    })
+    expect(
+      getDb().prepare('SELECT plain_text FROM messages_fts WHERE id = ?').get(msg.id)
+    ).toBeUndefined()
+
+    // 落定 done 后一次性写入 FTS5，只索引正文 text 块，不把原始工具日志灌进 trigram 索引
+    repo.updateMessage(msg.id, { status: 'done' })
+    const afterDone = getDb()
+      .prepare('SELECT plain_text FROM messages_fts WHERE id = ?')
+      .get(msg.id) as { plain_text: string } | undefined
+    expect(afterDone).toBeDefined()
+    expect(afterDone!.plain_text).toContain('流式正文关键字Beta')
+    expect(afterDone!.plain_text).not.toContain('RAW_TOOL_LOG_NOISE_')
+  })
+
+  it('工具截图落盘只存 file 路径，水合返回新块且不原地污染原数组', async () => {
+    ensureSchemaReady()
+    const saved = await saveDataUrlImage('conv-img', {
+      mimeType: 'image/png',
+      dataUrl: TINY_PNG_DATA_URL
+    })
+    expect(saved.file).toMatch(/^conv-img\/.+\.png$/)
+    expect(saved.dataUrl).toBeUndefined()
+    expect(existsSync(join(userDataDir, 'images', saved.file!))).toBe(true)
+
+    const originalBlocks = [
+      {
+        type: 'tool_result' as const,
+        toolUseId: 'u1',
+        content: '截图完成',
+        isError: false,
+        image: saved
+      }
+    ]
+    const hydrated = await hydrateImages(originalBlocks)
+    expect(hydrated).not.toBe(originalBlocks)
+    const hydratedBlock = hydrated[0]
+    expect(hydratedBlock.type === 'tool_result' && hydratedBlock.image?.dataUrl).toMatch(
+      /^data:image\/png;base64,/
+    )
+    // 原数组里的块未被原地塞入 base64
+    expect(originalBlocks[0].image.dataUrl).toBeUndefined()
+  })
+
+  it('v9 旧库升级到 v10 自动把内联 tool_result base64 迁出到磁盘并回填 tool_use_count', () => {
+    closeDatabase()
+    const migDir = mkdtempSync(join(tmpdir(), 'shangbo-v10-mig-'))
+    const prevDir = process.env['REPO_TEST_USER_DATA']
+    try {
+      // 构造一份停留在 v9 的旧库，内含内联 base64 工具截图与 tool_use
+      const seed = new Database(join(migDir, 'shangbo-agent.db'))
+      seed.exec(`
+        CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+        CREATE TABLE conversations (
+          id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '新对话', project_id TEXT,
+          working_dir TEXT, provider_id TEXT, model TEXT, system_prompt TEXT,
+          mode TEXT, summary_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER
+        );
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, parent_id TEXT,
+          role TEXT NOT NULL, blocks TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'done',
+          error TEXT, provider_id TEXT, model TEXT, usage TEXT, usage_mode TEXT,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE VIRTUAL TABLE messages_fts USING fts5(id UNINDEXED, plain_text, tokenize='trigram');
+      `)
+      for (let v = 1; v <= 9; v++) {
+        seed.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(v, 1000)
+      }
+      seed
+        .prepare('INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
+        .run('c-legacy', '旧截图会话', 1000, 1000)
+      const legacyBlocks = JSON.stringify([
+        { type: 'tool_use', id: 'tu1', name: 'computer_screenshot', input: {} },
+        {
+          type: 'tool_result',
+          toolUseId: 'tu1',
+          content: '旧截图',
+          isError: false,
+          image: { mimeType: 'image/png', dataUrl: TINY_PNG_DATA_URL }
+        }
+      ])
+      seed
+        .prepare(
+          'INSERT INTO messages (id, conversation_id, parent_id, role, blocks, status, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?)'
+        )
+        .run('m-legacy', 'c-legacy', 'assistant', legacyBlocks, 'done', 1000, 1000)
+      seed.close()
+
+      process.env['REPO_TEST_USER_DATA'] = migDir
+      const upgraded = getDb()
+      const row = upgraded
+        .prepare('SELECT blocks, tool_use_count FROM messages WHERE id = ?')
+        .get('m-legacy') as { blocks: string; tool_use_count: number }
+      expect(row.tool_use_count).toBe(1)
+      expect(row.blocks).not.toContain('data:image/png;base64')
+      const parsed = JSON.parse(row.blocks) as Array<{ type: string; image?: { file?: string; dataUrl?: string } }>
+      const file = parsed[1]?.image?.file
+      expect(file).toMatch(/^c-legacy\/.+\.png$/)
+      expect(existsSync(join(migDir, 'images', file!))).toBe(true)
+    } finally {
+      closeDatabase()
+      process.env['REPO_TEST_USER_DATA'] = prevDir
+      rmSync(migDir, { recursive: true, force: true })
+    }
   })
 })

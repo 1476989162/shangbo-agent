@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import log from 'electron-log/main'
+import type { ToolResultImage } from '../../shared/types'
 
 /**
  * 最小 MCP stdio 客户端（手写 JSON-RPC，不引 SDK）。
@@ -29,7 +30,7 @@ export interface McpCallResult {
   content: string
   isError: boolean
   /** MCP 返回的首张图片（生图/截图类工具）：透传给 tool_result 做主动展示与回传模型。 */
-  image?: { mimeType: string; dataUrl: string }
+  image?: ToolResultImage
 }
 
 /** MCP 图片块 base64 上限：约 6MB 原图，超出则只留占位，避免 DB 与上下文被单张图打爆。 */

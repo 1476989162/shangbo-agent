@@ -299,6 +299,9 @@ export class McpManager {
   private live = new Map<string, LiveServer>()
   private starting = new Map<string, Promise<LiveServer | null>>()
   private lastError = new Map<string, string>()
+  /** 失败冷却时间戳：启动失败（如 npm 404 / 缺环境变量）后冷却期内不再反复拉起 npx 子进程。 */
+  private failedAt = new Map<string, number>()
+  private static readonly FAILURE_COOLDOWN_MS = 5 * 60_000
   /** 代际号：stop/shutdown 后递增，过期启动任务复活时自杀，绝不写入 live。 */
   private generation = new Map<string, number>()
   /** status() 查询缓存：设置页每次打开都全量拉进程会卡顿，TTL 内直接返回快照。 */
@@ -311,24 +314,27 @@ export class McpManager {
     if (!force && this.statusCache && now - this.statusCache.at < McpManager.STATUS_TTL_MS) {
       return this.statusCache.data
     }
+    if (force) this.failedAt.clear()
     const data = await this.statusUncached()
     this.statusCache = { at: now, data }
     return data
   }
 
-  /** 开关变更后清掉 status() 缓存，否则 30 秒内 refresh 看到的还是旧开关。 */
+  /** 开关变更后清掉 status() 缓存与失败冷却，否则 30 秒内 refresh 看到的还是旧开关。 */
   invalidateStatusCache(): void {
     this.statusCache = null
+    this.failedAt.clear()
   }
 
   /**
-   * 停掉单个服务：清 status 缓存与错误，下次 status()/toolSchemas 以最新参数冷启动。
+   * 停掉单个服务：清 status 缓存、错误与冷却，下次 status()/toolSchemas 以最新参数冷启动。
    * 正在启动中的占位一并清理，避免旧参数进程继续占用端口。
    */
   async stopServer(serverId: string): Promise<void> {
     this.invalidateStatusCache()
     this.generation.set(serverId, (this.generation.get(serverId) ?? 0) + 1)
     this.lastError.delete(serverId)
+    this.failedAt.delete(serverId)
     this.starting.delete(serverId)
     const live = this.live.get(serverId)
     if (live) {
@@ -448,6 +454,7 @@ export class McpManager {
     const clients = [...this.live.values()].map((s) => s.client)
     this.live.clear()
     this.starting.clear()
+    this.failedAt.clear()
     await Promise.all(clients.map((c) => c.stop().catch(() => undefined)))
   }
 
@@ -466,6 +473,7 @@ export class McpManager {
     const clients = [...this.live.values()].map((s) => s.client)
     this.live.clear()
     this.starting.clear()
+    this.failedAt.clear()
     for (const client of clients) {
       try {
         client.stopSync()
@@ -479,6 +487,10 @@ export class McpManager {
     if (existing) return Promise.resolve(existing)
     const ongoing = this.starting.get(config.id)
     if (ongoing) return ongoing
+    const failedTs = this.failedAt.get(config.id)
+    if (failedTs !== undefined && Date.now() - failedTs < McpManager.FAILURE_COOLDOWN_MS) {
+      return Promise.resolve(null)
+    }
     const gen = this.generation.get(config.id) ?? 0
     const task = (async (): Promise<LiveServer | null> => {
       try {
@@ -497,12 +509,16 @@ export class McpManager {
           const live: LiveServer = { client, tools }
           this.live.set(config.id, live)
           this.lastError.delete(config.id)
+          this.failedAt.delete(config.id)
           log.info(`[mcp] 服务已就绪：${config.name}（${tools.length} 个工具）`)
           return live
         }
         const { env, missing } = resolveEnv(config.env ?? {})
         if (missing.length > 0) {
-          log.warn(`[mcp] ${config.name} 缺少环境变量（${missing.join('、')}），已跳过：请设置后重启应用`)
+          const msg = `缺少环境变量（${missing.join('、')}）`
+          log.warn(`[mcp] ${config.name} ${msg}，已跳过：请设置后重启应用`)
+          this.lastError.set(config.id, msg)
+          this.failedAt.set(config.id, Date.now())
           return null
         }
         const client = await McpClient.start({ command: config.command, args: config.args, env })
@@ -518,12 +534,14 @@ export class McpManager {
         const live: LiveServer = { client, tools }
         this.live.set(config.id, live)
         this.lastError.delete(config.id)
+        this.failedAt.delete(config.id)
         log.info(`[mcp] 服务已就绪：${config.name}（${tools.length} 个工具）`)
         return live
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         log.warn(`[mcp] 服务启动失败，已跳过：${config.name}：${message}`)
         this.lastError.set(config.id, message)
+        this.failedAt.set(config.id, Date.now())
         return null
       } finally {
         this.starting.delete(config.id)

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import type { ContentBlock, Message } from '@shared/types'
+import type { ContentBlock, Message, ToolResultImage } from '@shared/types'
 import { imageFileUrl } from '@shared/imageUrl'
 import type { BranchInfo } from '../stores/chat'
 import { useViewerStore } from '../stores/viewer'
@@ -61,8 +61,44 @@ type RenderItem =
       key: string
       name: string
       input: unknown
-      result?: { content: string; isError: boolean; image?: { mimeType: string; dataUrl: string } }
+      result?: { content: string; isError: boolean; image?: ToolResultImage }
     }
+
+/**
+ * 折叠详情懒挂载状态：details 折叠态在原生 HTML 中仍保留全部内部 DOM 与文本节点，
+ * 长会话 800+ 工具调用会常驻数万节点与上 MB 文本。改为按展开态 v-if 懒挂载，
+ * 折叠时只留一行摘要，展开瞬间再挂载参数与结果。
+ */
+const toggledDetails = ref<Record<string, boolean>>({})
+
+function onDetailToggle(key: string, event: Event): void {
+  const el = event.currentTarget as HTMLDetailsElement | null
+  if (!el) return
+  if (toggledDetails.value[key] === el.open) return
+  toggledDetails.value = { ...toggledDetails.value, [key]: el.open }
+}
+
+function toolImageUrl(image?: ToolResultImage): string | null {
+  if (!image) return null
+  if (image.file) {
+    try {
+      return imageFileUrl(image.file)
+    } catch {
+      return null
+    }
+  }
+  return image.dataUrl ?? null
+}
+
+function isReasoningOpen(key: string): boolean {
+  return Boolean(toggledDetails.value[key])
+}
+
+function isToolOpen(item: Extract<RenderItem, { kind: 'tool' }>): boolean {
+  if (item.key in toggledDetails.value) return Boolean(toggledDetails.value[item.key])
+  const hasImg = Boolean(toolImageUrl(item.result?.image))
+  return props.workMode === 'code' || !item.result || (hasImg && (props.isLast || isStreaming.value))
+}
 
 const isUser = computed(() => props.message.role === 'user')
 const isStreaming = computed(() => props.message.status === 'streaming')
@@ -132,7 +168,7 @@ function openImageInViewer(src: string, index: number): void {
 const renderItems = computed<RenderItem[]>(() => {
   const results = new Map<
     string,
-    { content: string; isError: boolean; image?: { mimeType: string; dataUrl: string } }
+    { content: string; isError: boolean; image?: ToolResultImage }
   >()
   for (const block of props.message.blocks) {
     if (block.type === 'tool_result') {
@@ -374,9 +410,19 @@ function reasoningPreview(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 120)
 }
 
+const prettyJsonCache = new WeakMap<object, string>()
+
 function prettyJson(value: unknown): string {
+  if (value !== null && typeof value === 'object') {
+    const cached = prettyJsonCache.get(value)
+    if (cached !== undefined) return cached
+  }
   try {
-    return JSON.stringify(value, null, 2)
+    const formatted = JSON.stringify(value, null, 2)
+    if (value !== null && typeof value === 'object') {
+      prettyJsonCache.set(value, formatted)
+    }
+    return formatted
   } catch {
     return String(value)
   }
@@ -412,6 +458,8 @@ async function copy(): Promise<void> {
             :key="index"
             :src="src"
             class="user-image"
+            loading="lazy"
+            decoding="async"
             :alt="`图片 ${index + 1}`"
             title="点击在右侧查看器中打开"
             @click="openImageInViewer(src, index)"
@@ -492,7 +540,12 @@ async function copy(): Promise<void> {
         <template v-for="item in renderItems" :key="item.key">
           <MarkdownBlock v-if="item.kind === 'text'" :source="item.text" :streaming="isStreaming" />
 
-          <details v-else-if="item.kind === 'reasoning'" class="codex-activity reasoning-activity">
+          <details
+            v-else-if="item.kind === 'reasoning'"
+            class="codex-activity reasoning-activity"
+            :open="isReasoningOpen(item.key)"
+            @toggle="onDetailToggle(item.key, $event)"
+          >
             <summary>
               <span class="activity-glyph">◌</span>
               <span class="activity-title">思考</span>
@@ -504,7 +557,7 @@ async function copy(): Promise<void> {
                 <path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </summary>
-            <div class="activity-detail">
+            <div v-if="isReasoningOpen(item.key)" class="activity-detail">
               <pre class="activity-pre reasoning-text mono">{{ item.text }}</pre>
             </div>
           </details>
@@ -513,8 +566,10 @@ async function copy(): Promise<void> {
             v-else
             class="codex-activity tool-activity"
             :class="[toolKindClass(item.name), { failed: item.result?.isError }]"
-            :open="props.workMode === 'code' || !item.result || !!item.result.image"
-          >            <summary>
+            :open="isToolOpen(item)"
+            @toggle="onDetailToggle(item.key, $event)"
+          >
+            <summary>
               <span class="activity-glyph">{{ toolIcon(item.name) }}</span>
               <span class="activity-title">{{ toolAction(item.name) }}</span>
               <span v-if="toolTarget(item.name, item.input)" class="activity-preview mono">
@@ -529,7 +584,7 @@ async function copy(): Promise<void> {
               </svg>
             </summary>
 
-            <div class="activity-detail">
+            <div v-if="isToolOpen(item)" class="activity-detail">
               <div class="activity-detail-label">调用参数</div>
               <pre class="activity-pre mono">{{ prettyJson(item.input) }}</pre>
 
@@ -539,13 +594,16 @@ async function copy(): Promise<void> {
                   <span v-if="item.result.isError" class="tool-error-tag">失败</span>
                 </div>
                 <img
-                  v-if="item.result.image?.dataUrl"
-                  :src="item.result.image.dataUrl"
+                  v-if="toolImageUrl(item.result.image)"
+                  :src="toolImageUrl(item.result.image)!"
                   class="activity-image"
+                  loading="lazy"
+                  decoding="async"
                   alt="工具结果图片"
                   title="点击在右侧查看器中打开"
-                  @click="item.result.image.dataUrl && viewer.openImage('工具结果图片', item.result.image.dataUrl)"
-                />                <pre class="activity-pre mono">{{ item.result.content }}</pre>
+                  @click="toolImageUrl(item.result.image) && viewer.openImage('工具结果图片', toolImageUrl(item.result.image)!)"
+                />
+                <pre class="activity-pre mono">{{ item.result.content }}</pre>
               </template>
             </div>
           </details>
@@ -655,6 +713,8 @@ async function copy(): Promise<void> {
 <style scoped>
 .message {
   padding: 0 0 20px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
 }
 
 .message-user {

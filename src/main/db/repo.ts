@@ -270,6 +270,14 @@ export function getLatestMessageId(conversationId: string): string | null {
   return row?.id ?? null
 }
 
+function countToolUses(blocks: ContentBlock[]): number {
+  let count = 0
+  for (const block of blocks) {
+    if (block.type === 'tool_use') count++
+  }
+  return count
+}
+
 export function insertMessage(input: {
   id?: string
   conversationId: string
@@ -284,23 +292,25 @@ export function insertMessage(input: {
 }): Message {
   const now = Date.now()
   const id = input.id ?? randomUUID()
+  const blocks = input.blocks ?? []
   getDb()
     .prepare(
       `INSERT INTO messages
-         (id, conversation_id, parent_id, role, blocks, status, provider_id, model, usage, usage_mode, created_at, updated_at)
-       VALUES (@id, @conversationId, @parentId, @role, @blocks, @status, @providerId, @model, @usage, @usageMode, @createdAt, @updatedAt)`
+         (id, conversation_id, parent_id, role, blocks, status, provider_id, model, usage, usage_mode, tool_use_count, created_at, updated_at)
+       VALUES (@id, @conversationId, @parentId, @role, @blocks, @status, @providerId, @model, @usage, @usageMode, @toolUseCount, @createdAt, @updatedAt)`
     )
     .run({
       id,
       conversationId: input.conversationId,
       parentId: input.parentId,
       role: input.role,
-      blocks: JSON.stringify(input.blocks ?? []),
+      blocks: JSON.stringify(blocks),
       status: input.status ?? 'done',
       providerId: input.providerId ?? null,
       model: input.model ?? null,
       usage: input.usage ? JSON.stringify(input.usage) : null,
       usageMode: input.usageMode ?? null,
+      toolUseCount: countToolUses(blocks),
       createdAt: now,
       updatedAt: now
     })
@@ -323,6 +333,7 @@ export function updateMessage(
   // 未传的字段用 COALESCE 保持原值，语义与旧版一致。
   // 返回 affected 行数：0 表示 id 不存在（旧版同样静默，但这里打 warn 方便定位游离写）。
   const blocksJson = patch.blocks !== undefined ? JSON.stringify(patch.blocks) : null
+  const toolUseCount = patch.blocks !== undefined ? countToolUses(patch.blocks) : null
   const usageJson =
     patch.usage === undefined ? null : patch.usage ? JSON.stringify(patch.usage) : null
   // usage 三态：undefined=保持，null=清空，对象=覆盖。SQL 无法区分 undefined/null，
@@ -332,6 +343,7 @@ export function updateMessage(
     .prepare(
       `UPDATE messages
        SET blocks = COALESCE(@blocks, blocks),
+           tool_use_count = COALESCE(@toolUseCount, tool_use_count),
            status = COALESCE(@status, status),
            error = CASE WHEN @hasError = 1 THEN @error ELSE error END,
            usage = CASE WHEN @hasUsage = 1 THEN @usage ELSE usage END,
@@ -344,6 +356,7 @@ export function updateMessage(
     .run({
       id,
       blocks: blocksJson,
+      toolUseCount,
       status: patch.status ?? null,
       hasError: patch.error === undefined ? 0 : 1,
       error: patch.error ?? null,
@@ -539,16 +552,12 @@ export function getUsageStats(days: number): import('../../shared/types').UsageS
     tool_count: number
   }
 
-  // v9 已有 idx_messages_created 覆盖时间范围过滤；tool_use 计数下推到
-  // SQLite json_each，不再把整表 blocks 拉回 JS 做全量 JSON.parse。
-  // working_dir 不再参与口径（历史旧数据按 usage_mode 落库分类），LEFT JOIN 一并去掉。
+  // v10 起 tool_use_count 随消息写入预计算落库，统计查询完全不碰大字段 blocks，
+  // 彻底消除扫描全表 JSON 带来的 20MB+ SQLite 原生内存峰值。
   const rows = getDb()
     .prepare(
       `SELECT m.created_at, m.usage, m.usage_mode,
-        CASE WHEN json_valid(m.blocks) AND json_type(m.blocks) = 'array'
-          THEN (SELECT COUNT(*) FROM json_each(m.blocks)
-                WHERE json_extract(value, '$.type') = 'tool_use')
-          ELSE 0 END AS tool_count
+              COALESCE(m.tool_use_count, 0) AS tool_count
        FROM messages m
        WHERE m.created_at >= ? AND m.created_at <= ? AND m.usage IS NOT NULL`
     )

@@ -1,39 +1,8 @@
 import DOMPurify from 'dompurify'
 import MarkdownIt from 'markdown-it'
 import { ref } from 'vue'
-import { createHighlighterCore, type HighlighterCore } from 'shiki/core'
-import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
+import type { HighlighterCore } from 'shiki/core'
 import type { BundledLanguage } from 'shiki'
-// 按需语言包：只打 25 种常用语言，不再整包引入全量 ~300 语言。
-// 经由 shiki/dist 内显式子路径引用（vue-tsc 无法解析 shiki/langs/* 通配导出，
-// 但可解析 ./dist/* 精确映射；运行时走同一份 exports，无行为差异）。
-import typescript from 'shiki/dist/langs/typescript.mjs'
-import javascript from 'shiki/dist/langs/javascript.mjs'
-import tsx from 'shiki/dist/langs/tsx.mjs'
-import jsx from 'shiki/dist/langs/jsx.mjs'
-import vue from 'shiki/dist/langs/vue.mjs'
-import html from 'shiki/dist/langs/html.mjs'
-import css from 'shiki/dist/langs/css.mjs'
-import json from 'shiki/dist/langs/json.mjs'
-import python from 'shiki/dist/langs/python.mjs'
-import bash from 'shiki/dist/langs/bash.mjs'
-import shellscript from 'shiki/dist/langs/shellscript.mjs'
-import sql from 'shiki/dist/langs/sql.mjs'
-import markdown from 'shiki/dist/langs/markdown.mjs'
-import yaml from 'shiki/dist/langs/yaml.mjs'
-import toml from 'shiki/dist/langs/toml.mjs'
-import ini from 'shiki/dist/langs/ini.mjs'
-import rust from 'shiki/dist/langs/rust.mjs'
-import go from 'shiki/dist/langs/go.mjs'
-import java from 'shiki/dist/langs/java.mjs'
-import c from 'shiki/dist/langs/c.mjs'
-import cpp from 'shiki/dist/langs/cpp.mjs'
-import diff from 'shiki/dist/langs/diff.mjs'
-import xml from 'shiki/dist/langs/xml.mjs'
-import powershell from 'shiki/dist/langs/powershell.mjs'
-import dockerfile from 'shiki/dist/langs/dockerfile.mjs'
-import githubLight from 'shiki/dist/themes/github-light.mjs'
-import githubDark from 'shiki/dist/themes/github-dark.mjs'
 
 /**
  * Markdown → 安全 HTML。
@@ -44,93 +13,109 @@ import githubDark from 'shiki/dist/themes/github-dark.mjs'
  *  2. 流式过程中关闭 Shiki 高亮：每来一个增量就重新高亮整段代码代价太高，
  *     等消息落地后再整体高亮一次。
  *
- * 瘦身说明：走 shiki/core + JavaScript 正则引擎（免 oniguruma WASM ~466KB），
- * 只注册 25 种常用语言 + 2 套主题。构建产物见 out/renderer/assets 对比。
+ * 内存瘦身：shiki/core + JS 正则引擎 + 单语言动态 import 懒加载。
+ * 启动时不预编译 25 种语言（其嵌入式 TextMate 语法多达 231 个 scopeName，
+ * 一次性加载会常驻 ~60MB RSS 并把主包撑大到 3.4MB）；仅在实际遇到某语言
+ * 代码块时动态加载对应单个 chunk，并在加载完成后触发含代码块的组件补高亮。
  */
 
-const LANGS: BundledLanguage[] = [
-  'typescript',
-  'javascript',
-  'tsx',
-  'jsx',
-  'vue',
-  'html',
-  'css',
-  'json',
-  'python',
-  'bash',
-  'shellscript',
-  'sql',
-  'markdown',
-  'yaml',
-  'toml',
-  'ini',
-  'rust',
-  'go',
-  'java',
-  'c',
-  'cpp',
-  'diff',
-  'xml',
-  'powershell',
-  'dockerfile'
-]
+type LangLoader = () => Promise<{ default: unknown }>
 
-/** 各语言垫片默认导出为 LanguageRegistration[]，归一化后传给 core。 */
-const SHIKI_LANG_MODULES: unknown[] = [
-  typescript,
-  javascript,
-  tsx,
-  jsx,
-  vue,
-  html,
-  css,
-  json,
-  python,
-  bash,
-  shellscript,
-  sql,
-  markdown,
-  yaml,
-  toml,
-  ini,
-  rust,
-  go,
-  java,
-  c,
-  cpp,
-  diff,
-  xml,
-  powershell,
-  dockerfile
-]
+const LANG_LOADERS: Record<string, LangLoader> = {
+  typescript: () => import('shiki/dist/langs/typescript.mjs'),
+  javascript: () => import('shiki/dist/langs/javascript.mjs'),
+  tsx: () => import('shiki/dist/langs/tsx.mjs'),
+  jsx: () => import('shiki/dist/langs/jsx.mjs'),
+  vue: () => import('shiki/dist/langs/vue.mjs'),
+  html: () => import('shiki/dist/langs/html.mjs'),
+  css: () => import('shiki/dist/langs/css.mjs'),
+  json: () => import('shiki/dist/langs/json.mjs'),
+  python: () => import('shiki/dist/langs/python.mjs'),
+  bash: () => import('shiki/dist/langs/bash.mjs'),
+  shellscript: () => import('shiki/dist/langs/shellscript.mjs'),
+  sql: () => import('shiki/dist/langs/sql.mjs'),
+  markdown: () => import('shiki/dist/langs/markdown.mjs'),
+  yaml: () => import('shiki/dist/langs/yaml.mjs'),
+  toml: () => import('shiki/dist/langs/toml.mjs'),
+  ini: () => import('shiki/dist/langs/ini.mjs'),
+  rust: () => import('shiki/dist/langs/rust.mjs'),
+  go: () => import('shiki/dist/langs/go.mjs'),
+  java: () => import('shiki/dist/langs/java.mjs'),
+  c: () => import('shiki/dist/langs/c.mjs'),
+  cpp: () => import('shiki/dist/langs/cpp.mjs'),
+  diff: () => import('shiki/dist/langs/diff.mjs'),
+  xml: () => import('shiki/dist/langs/xml.mjs'),
+  powershell: () => import('shiki/dist/langs/powershell.mjs'),
+  dockerfile: () => import('shiki/dist/langs/dockerfile.mjs')
+}
+
+const LANG_ALIASES: Record<string, string> = {
+  ts: 'typescript',
+  js: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  py: 'python',
+  sh: 'bash',
+  shell: 'shellscript',
+  zsh: 'shellscript',
+  yml: 'yaml',
+  md: 'markdown',
+  rs: 'rust',
+  'c++': 'cpp',
+  cc: 'cpp',
+  cxx: 'cpp',
+  hpp: 'cpp',
+  h: 'c',
+  ps1: 'powershell',
+  pwsh: 'powershell',
+  docker: 'dockerfile'
+}
+
+/** 归一化代码块语言标识到已支持的规范语言名；不支持时返回 null。 */
+export function resolveHighlightLang(raw: string): BundledLanguage | null {
+  const key = raw.trim().toLowerCase()
+  if (!key) return null
+  const canonical = LANG_ALIASES[key] ?? key
+  return canonical in LANG_LOADERS ? (canonical as BundledLanguage) : null
+}
 
 let highlighterPromise: Promise<HighlighterCore | null> | null = null
 let highlightEnabled = true
 
 /**
- * fence 回调同步读取的实例。必须声明在 preloadHighlighter() 之前、
- * 并在内部先于 highlighterReady 翻转前赋值：若靠外层 `.then` 赋值，
- * 该微任务排在 `highlighterReady = true` 触发的 watch 重渲染之后，
- * 首轮补高亮会命中 null 而回退成纯文本（时序隐患）。
+ * fence 回调同步读取的实例。必须先于 highlighterReady / highlighterVersion 翻转前赋值，
+ * 避免 watch 重渲染首轮命中 null。
  */
 let resolvedHighlighter: HighlighterCore | null = null
+const loadedLangs = new Set<string>()
+const loadingLangs = new Map<string, Promise<void>>()
 
-/** 响应式高亮就绪态：MarkdownBlock / FileViewer 监听它，异步初始化完成后触发已渲染代码块重高亮。 */
+/** 响应式高亮就绪态（兼容既有监听）与单语言增量版本号。 */
 export const highlighterReady = ref(false)
+export const highlighterVersion = ref(0)
 
-/** 提前加载高亮器；失败不影响主流程，只是代码块不高亮。 */
-export function preloadHighlighter(): Promise<HighlighterCore | null> {
+function ensureHighlighterCore(): Promise<HighlighterCore | null> {
   if (!highlighterPromise) {
     highlighterPromise = (async () => {
       try {
+        // 核心引擎、正则转译器与主题一并动态懒加载：无代码块时不解析 Shiki 核心，省下首屏包体与 V8 内存
+        const [
+          { createHighlighterCore },
+          { createJavaScriptRegexEngine },
+          { default: githubLight },
+          { default: githubDark }
+        ] = await Promise.all([
+          import('shiki/core'),
+          import('shiki/engine/javascript'),
+          import('shiki/dist/themes/github-light.mjs'),
+          import('shiki/dist/themes/github-dark.mjs')
+        ])
         const highlighter = await createHighlighterCore({
           themes: [githubLight, githubDark],
-          langs: SHIKI_LANG_MODULES.flatMap((mod) => (Array.isArray(mod) ? mod : [mod])) as never[],
+          langs: [],
           engine: createJavaScriptRegexEngine()
         })
         resolvedHighlighter = highlighter
-        highlighterReady.value = true
         return highlighter
       } catch (error) {
         console.error('[markdown] Shiki 初始化失败，代码块将不高亮', error)
@@ -141,7 +126,53 @@ export function preloadHighlighter(): Promise<HighlighterCore | null> {
   return highlighterPromise
 }
 
-void preloadHighlighter()
+/** 按需加载单个语言语法，加载完后递增 highlighterVersion 驱动含该语言的代码块补高亮。 */
+export function ensureLanguageLoaded(rawLang: string): Promise<void> {
+  const canonical = resolveHighlightLang(rawLang)
+  if (!canonical) return Promise.resolve()
+  if (loadedLangs.has(canonical)) return Promise.resolve()
+  const inflight = loadingLangs.get(canonical)
+  if (inflight) return inflight
+
+  const task = (async () => {
+    try {
+      const highlighter = await ensureHighlighterCore()
+      if (!highlighter) return
+      const loader = LANG_LOADERS[canonical]
+      if (!loader) return
+      const mod = await loader()
+      const regs = Array.isArray(mod.default) ? mod.default : [mod.default]
+      await highlighter.loadLanguage(...(regs as never[]))
+      loadedLangs.add(canonical)
+      highlighterReady.value = true
+      highlighterVersion.value++
+    } catch (error) {
+      console.error(`[markdown] Shiki 语言 ${canonical} 加载失败`, error)
+    } finally {
+      loadingLangs.delete(canonical)
+    }
+  })()
+
+  loadingLangs.set(canonical, task)
+  return task
+}
+
+/**
+ * 按需预热高亮器：仅在调用方显式请求时加载指定语言（默认 typescript），
+ * 不再在模块导入时全量预编译 25 种语言。
+ */
+export async function preloadHighlighter(langs: string[] = ['typescript']): Promise<HighlighterCore | null> {
+  const highlighter = await ensureHighlighterCore()
+  if (!highlighter) return null
+  await Promise.all(langs.map((l) => ensureLanguageLoaded(l)))
+  highlighterReady.value = true
+  return highlighter
+}
+
+/** 测试辅助：读取当前已加载进内存的语言集合。 */
+export function getLoadedHighlightLangs(): string[] {
+  return [...loadedLangs]
+}
 
 function escapeHtml(text: string): string {
   return text
@@ -168,21 +199,22 @@ md.renderer.rules.fence = (tokens, index) => {
   const requested = token.info.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
   const lang = requested || 'text'
   const code = token.content
+  const canonical = resolveHighlightLang(requested)
 
-  const canHighlight =
-    highlightEnabled &&
-    resolvedHighlighter !== null &&
-    (LANGS as string[]).includes(requested)
-
-  if (canHighlight && resolvedHighlighter) {
-    try {
-      const html = resolvedHighlighter.codeToHtml(code, {
-        lang: requested as BundledLanguage,
-        theme: currentTheme()
-      })
-      return `<div class="code-block" data-lang="${escapeHtml(lang)}">${html}</div>`
-    } catch {
-      // 落到下面的纯文本分支
+  if (highlightEnabled && canonical) {
+    if (resolvedHighlighter && loadedLangs.has(canonical)) {
+      try {
+        const html = resolvedHighlighter.codeToHtml(code, {
+          lang: canonical,
+          theme: currentTheme()
+        })
+        return `<div class="code-block" data-lang="${escapeHtml(lang)}">${html}</div>`
+      } catch {
+        // 落到下面的纯文本分支
+      }
+    } else {
+      // 懒加载该单个语言，完成后通过 highlighterVersion 触发代码块补高亮
+      void ensureLanguageLoaded(canonical)
     }
   }
 

@@ -10,6 +10,7 @@ import { callSignature, detectStuck, type ToolRecord } from './loopGuard'
 import { isReadOnlyToolName, normalizeToolConcurrency, runToolBatch } from './toolScheduler'
 import { SPAWN_SUBAGENT_SCHEMA } from './subagent'
 import { mcpManager } from '../mcp/manager'
+import { saveDataUrlImage } from '../storage/images'
 import type {
   AgentEvent,
   ContentBlock,
@@ -987,12 +988,16 @@ export async function runAgentLoop(
         }))
 
         for (const { call, result } of settled) {
+          // 工具结果截图落盘后只保留相对路径，避免把数 MB base64 写进 SQLite 与渲染进程内存。
+          const storedImage = result.image
+            ? await saveDataUrlImage(conversation.id, result.image)
+            : undefined
           blocks.push({
             type: 'tool_result',
             toolUseId: call.id,
             content: result.content,
             isError: result.isError,
-            ...(result.image ? { image: result.image } : {})
+            ...(storedImage ? { image: storedImage } : {})
           })
           emit({
             type: 'tool_result',
@@ -1002,7 +1007,7 @@ export async function runAgentLoop(
             toolUseId: call.id,
             content: result.content,
             isError: result.isError,
-            ...(result.image ? { image: result.image } : {})
+            ...(storedImage ? { image: storedImage } : {})
           })
         }
 
@@ -1117,8 +1122,11 @@ export async function runAgentLoop(
                 turnCompletionTokens += completionTokens
                 requestCount += requests
               })
-            blocks.push({ type: 'tool_result', toolUseId: call.id, content: result.content, isError: result.isError, ...(result.image ? { image: result.image } : {}) })
-            emit({ type: 'tool_result', runId, conversationId: conversation.id, messageId: assistantMessage.id, toolUseId: call.id, content: result.content, isError: result.isError, ...(result.image ? { image: result.image } : {}) })
+            const storedImage = result.image
+              ? await saveDataUrlImage(conversation.id, result.image)
+              : undefined
+            blocks.push({ type: 'tool_result', toolUseId: call.id, content: result.content, isError: result.isError, ...(storedImage ? { image: storedImage } : {}) })
+            emit({ type: 'tool_result', runId, conversationId: conversation.id, messageId: assistantMessage.id, toolUseId: call.id, content: result.content, isError: result.isError, ...(storedImage ? { image: storedImage } : {}) })
             contPairs.push({ call, result })
           }
           const contStuck = await noteToolBatch(contPairs)

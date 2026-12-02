@@ -187,7 +187,7 @@ export interface BuiltContext {
  */
 export async function hydrateContextImages(context: BuiltContext): Promise<BuiltContext> {
   for (const message of context.messages) {
-    await hydrateImages(message.blocks)
+    message.blocks = await hydrateImages(message.blocks)
   }
   return context
 }
@@ -388,11 +388,12 @@ export function compressTurnToolResults(
     const preview = block.content.replace(/\s+/g, ' ').trim().slice(0, TOOL_RESULT_PREVIEW_CHARS)
     const name = toolNames.get(toolUseId) ?? 'tool'
     const placeholder = `[已省略旧工具输出：${name} ${preview}${block.content.length > TOOL_RESULT_PREVIEW_CHARS ? '…' : ''}]`
-    if (placeholder.length >= block.content.length) continue
+    const hasImage = Boolean(block.image)
+    if (placeholder.length >= block.content.length && !hasImage) continue
     compressed[messageIndex].blocks[blockIndex] = {
       ...block,
-      content: placeholder,
-      // 图片同样不再回传：旧截图对模型已无价值，保留会继续占预算
+      content: placeholder.length < block.content.length ? placeholder : block.content,
+      // 图片同样不再回传：旧截图对模型已无价值，保留会继续占预算与内存
       image: undefined
     }
     changed = true

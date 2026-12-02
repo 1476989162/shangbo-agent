@@ -23,7 +23,11 @@ function renderBlocks(blocks: ContentBlock[]): string[] {
       lines.push(`📄 工具结果${tag}`, '', '```', block.content, '```', '')
       if (block.image) {
         lines.push(
-          block.image.dataUrl ? '![工具截图](内联图片)' : `![工具截图](${block.image.mimeType})`,
+          block.image.file
+            ? `![工具截图](${block.image.file})`
+            : block.image.dataUrl
+              ? '![工具截图](内联图片)'
+              : `![工具截图](${block.image.mimeType})`,
           ''
         )
       }

@@ -40,12 +40,19 @@ export function isDesktopTool(name: string): boolean {
   return name.startsWith('computer_') || name.startsWith('desktop_')
 }
 
+/** 工具结果附图：落盘后只存 file 相对路径，发往模型前按需水合 dataUrl。 */
+export interface ToolResultImage {
+  mimeType: string
+  file?: string
+  dataUrl?: string
+}
+
 /** 助手的回复不是纯字符串，而是有序内容块序列（文本 / 思考 / 工具调用 / 工具结果 / 图片）。 */
 export type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; toolUseId: string; content: string; isError: boolean; image?: { mimeType: string; dataUrl: string } }
+  | { type: 'tool_result'; toolUseId: string; content: string; isError: boolean; image?: ToolResultImage }
   /**
    * 图片块。二者至少要有一个：
    * - file：已落盘的相对路径（持久化形态，DB 只存它，体积不膨胀）
@@ -406,7 +413,7 @@ export type AgentEvent =
       toolUseId: string
       content: string
       isError: boolean
-      image?: { mimeType: string; dataUrl: string }
+      image?: ToolResultImage
     }
   | {
       type: 'approval_required'

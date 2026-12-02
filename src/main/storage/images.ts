@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, protocol } from 'electron'
-import type { ContentBlock, StoredImage } from '../../shared/types'
+import type { ContentBlock, StoredImage, ToolResultImage } from '../../shared/types'
 import { IMAGE_PROTOCOL } from '../../shared/imageUrl'
 
 /** 落盘后的图片引用，与 shared/types 的 StoredImage 同义，此处沿用旧名以便调用方少一层转换。 */
@@ -121,6 +122,62 @@ export async function saveImage(
   return `${safeId}/${fileName}`
 }
 
+const DATA_URL_BASE64_RE = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i
+
+/** 解析 data:image/...;base64,...；仅放行支持的图片类型。 */
+export function parseBase64DataUrl(
+  dataUrl: string,
+  fallbackMime?: string
+): { mimeType: string; bytes: Buffer } | null {
+  const match = DATA_URL_BASE64_RE.exec(dataUrl.trim())
+  if (!match) return null
+  const mimeType = (match[1] || fallbackMime || '').toLowerCase()
+  if (!EXT_BY_MIME[mimeType]) return null
+  const raw = match[2].replace(/\s+/g, '')
+  if (!raw) return null
+  const bytes = Buffer.from(raw, 'base64')
+  if (bytes.byteLength === 0) return null
+  return { mimeType, bytes }
+}
+
+/**
+ * 把工具结果里的 base64 dataUrl 落盘并换回相对路径引用。
+ * 已有 file 路径时直接剥离 dataUrl 返回，不再把 base64 写进 DB 或跨 IPC 传输。
+ */
+export async function saveDataUrlImage(
+  conversationId: string,
+  image: ToolResultImage
+): Promise<ToolResultImage> {
+  if (image.file) return { mimeType: image.mimeType, file: image.file }
+  if (!image.dataUrl) return image
+  const parsed = parseBase64DataUrl(image.dataUrl, image.mimeType)
+  if (!parsed) return image
+  const file = await saveImage(conversationId, parsed.mimeType, parsed.bytes)
+  return { mimeType: parsed.mimeType, file }
+}
+
+/**
+ * 同步版 dataUrl 落盘：仅供 SQLite 迁移事务把历史内联截图迁出到 userData/images。
+ * 返回 null 表示不是合法可迁移的 base64 图片（保留原块不破坏数据）。
+ */
+export function saveDataUrlImageSync(
+  conversationId: string,
+  image: ToolResultImage
+): { mimeType: string; file: string } | null {
+  if (image.file) return { mimeType: image.mimeType, file: image.file }
+  if (!image.dataUrl) return null
+  const parsed = parseBase64DataUrl(image.dataUrl, image.mimeType)
+  if (!parsed) return null
+  const ext = EXT_BY_MIME[parsed.mimeType]
+  if (!ext) return null
+  const safeId = conversationId.replace(/[^A-Za-z0-9_-]/g, '_')
+  const fileName = `${randomUUID()}.${ext}`
+  const dir = join(imagesRoot(), safeId)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, fileName), parsed.bytes)
+  return { mimeType: parsed.mimeType, file: `${safeId}/${fileName}` }
+}
+
 /** 把相对路径读回成 data URL，仅在即将发给模型时调用。 */
 export async function readImageAsDataUrl(relative: string): Promise<string | null> {
   try {
@@ -134,16 +191,32 @@ export async function readImageAsDataUrl(relative: string): Promise<string | nul
 }
 
 /**
- * 给一组内容块补齐 dataUrl（就地修改并返回同一数组）。
- * 已在内存里的图片（dataUrl 存在）不做任何磁盘读取。
+ * 给一组内容块补齐 dataUrl（返回新数组，不原地修改原块）。
+ * 既覆盖用户粘贴的 image 块，也覆盖落盘后的 tool_result.image；
+ * 不原地改写可防止 agentLoop 里的 cachedPersisted 长期钉住数 MB base64。
  */
 export async function hydrateImages(blocks: ContentBlock[]): Promise<ContentBlock[]> {
-  for (const block of blocks) {
-    if (block.type !== 'image' || block.dataUrl || !block.file) continue
-    const dataUrl = await readImageAsDataUrl(block.file)
-    if (dataUrl) block.dataUrl = dataUrl
+  let changed = false
+  const out = blocks.slice()
+  for (let i = 0; i < out.length; i++) {
+    const block = out[i]
+    if (block.type === 'image' && !block.dataUrl && block.file) {
+      const dataUrl = await readImageAsDataUrl(block.file)
+      if (dataUrl) {
+        out[i] = { ...block, dataUrl }
+        changed = true
+      }
+      continue
+    }
+    if (block.type === 'tool_result' && block.image && !block.image.dataUrl && block.image.file) {
+      const dataUrl = await readImageAsDataUrl(block.image.file)
+      if (dataUrl) {
+        out[i] = { ...block, image: { ...block.image, dataUrl } }
+        changed = true
+      }
+    }
   }
-  return blocks
+  return changed ? out : blocks
 }
 
 /** 删除会话时同步清掉它的图片目录，不留垃圾（方案 A）。 */

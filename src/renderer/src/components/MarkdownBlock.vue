@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { handleViewerLinkClick, highlighterReady, renderMarkdown } from '../lib/markdown'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import {
+  handleViewerLinkClick,
+  highlighterReady,
+  highlighterVersion,
+  renderMarkdown
+} from '../lib/markdown'
 import { isDark } from '../lib/theme'
 import { useChatStore } from '../stores/chat'
 import { useViewerStore } from '../stores/viewer'
+
+const STREAM_RENDER_INTERVAL_MS = 64
 
 const props = defineProps<{
   source: string
@@ -16,18 +23,73 @@ const viewer = useViewerStore()
 const root = ref<HTMLElement | null>(null)
 
 /**
- * 高亮器异步就绪后，已渲染的代码块还是纯文本态——递增该 key 强制重渲染一次。
- * renderMarkdown 内部是幂等的，重复渲染只多一次 markdown-it + sanitize 开销。
+ * 流式按帧节流：每个 text_delta 都同步跑 markdown-it + DOMPurify 会把渲染进程
+ * CPU 与 GC 打满；流式期间最多每 64ms 重算一次，流式结束立刻无延迟刷新完整高亮态。
+ */
+const renderedSource = ref(props.source)
+let throttleTimer: ReturnType<typeof setTimeout> | null = null
+let lastRenderAt = 0
+
+function flushSource(): void {
+  if (throttleTimer) {
+    clearTimeout(throttleTimer)
+    throttleTimer = null
+  }
+  renderedSource.value = props.source
+  lastRenderAt = Date.now()
+}
+
+watch(
+  () => props.source,
+  (next) => {
+    if (!props.streaming) {
+      flushSource()
+      return
+    }
+    const elapsed = Date.now() - lastRenderAt
+    if (elapsed >= STREAM_RENDER_INTERVAL_MS) {
+      renderedSource.value = next
+      lastRenderAt = Date.now()
+      return
+    }
+    if (!throttleTimer) {
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null
+        renderedSource.value = props.source
+        lastRenderAt = Date.now()
+      }, STREAM_RENDER_INTERVAL_MS - elapsed)
+    }
+  }
+)
+
+watch(
+  () => props.streaming,
+  (streaming) => {
+    if (!streaming) flushSource()
+  }
+)
+
+onBeforeUnmount(() => {
+  if (throttleTimer) {
+    clearTimeout(throttleTimer)
+    throttleTimer = null
+  }
+})
+
+/**
+ * 单个 Shiki 语言按需加载完成后，只让真正含围栏代码块的实例补高亮，
+ * 避免长对话里数百个纯文本块一起无效重算。
  */
 const refreshKey = ref(0)
-watch(highlighterReady, (ready) => {
-  if (ready) refreshKey.value++
+watch([highlighterReady, highlighterVersion], ([ready]) => {
+  if (!ready || props.streaming) return
+  if (!renderedSource.value.includes('```') && !renderedSource.value.includes('~~~')) return
+  refreshKey.value++
 })
 
 const html = computed(() => {
-  // 显式依赖：highlighterReady 翻转时 refreshKey 递增，触发重高亮。
   void refreshKey.value
-  return renderMarkdown(props.source, {
+  return renderMarkdown(renderedSource.value, {
     highlight: !props.streaming,
     dark: isDark.value
   })

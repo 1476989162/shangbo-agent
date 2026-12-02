@@ -31,3 +31,8 @@ c-core/obj/
 research/
 assets/magpie/
 
+# Agent 临时草稿目录（diff 快照、探针脚本等，不随版本发布）
+/.box-agent-scratch/
+# Capacitor 生成的原生工程（含 .gradle/build 产物，移动端发布另行处理，不入桌面版仓库）
+/android/
+

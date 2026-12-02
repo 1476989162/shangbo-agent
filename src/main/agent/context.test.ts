@@ -368,6 +368,31 @@ describe('buildContext 轮内压缩 (T3)', () => {
     expect(compressed.changed).toBe(false)
   })
 
+  it('轮内压缩必须剥离旧工具结果的截图，即使文本比占位符更短', () => {
+    const blocks: ContentBlock[] = []
+    for (let i = 0; i < 8; i++) {
+      blocks.push({ type: 'tool_use', id: `img-${i}`, name: 'computer_screenshot', input: {} })
+      blocks.push({
+        type: 'tool_result',
+        toolUseId: `img-${i}`,
+        content: 'ok',
+        isError: false,
+        image: { mimeType: 'image/png', file: `c1/shot-${i}.png` }
+      })
+    }
+    const turn = [makeMessage('user', [textBlock('看屏')]), makeMessage('assistant', blocks)]
+    const { turn: compressed, changed } = compressTurnToolResults(turn, 4000, 3)
+    expect(changed).toBe(true)
+    const results = compressed[1].blocks.filter((b) => b.type === 'tool_result')
+    // 前 5 组旧截图全部清掉，最近 3 组保留
+    for (let i = 0; i < 5; i++) {
+      expect(results[i].type === 'tool_result' && results[i].image).toBeUndefined()
+    }
+    for (let i = 5; i < 8; i++) {
+      expect(results[i].type === 'tool_result' && results[i].image?.file).toBe(`c1/shot-${i}.png`)
+    }
+  })
+
   it('摘要消息排在历史第一条', () => {
     const path = [
       makeMessage('user', [textBlock('旧问题')]),

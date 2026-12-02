@@ -2,6 +2,30 @@
 
 本文件记录尚搏 Agent 每个版本的变化。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.11] - 2026-12-02
+
+内存与数据库瘦身版本：工具截图与历史内联图片全部迁出 SQLite 落盘、FTS 索引只留正文、流式渲染按帧节流。此前每次截图工具调用都会把数 MB base64 同时写进 `messages.blocks`、主进程 `cachedPersisted` 与渲染进程消息树，长会话越用越卡、数据库越滚越大。
+
+### 优化
+
+- **工具截图落盘**：`src/main/storage/images.ts` 新增 `saveDataUrlImage()` / `saveDataUrlImageSync()`，工具结果图按 `userData/images/<会话>/` 落盘，`ContentBlock.tool_result.image` 改为 `ToolResultImage`（只存 `file` 相对路径，发模型前按需水合 `dataUrl`）；`agentLoop` 在写库与 emit 前统一落盘，不再把 base64 写进 SQLite 与事件流。
+- **`hydrateImages` 改为不可变返回**：返回新数组而非原地改写，防止 `agentLoop` 的 `cachedPersisted` 长期钉住数 MB base64；同时覆盖 `tool_result.image`，不只用户粘贴的 `image` 块。
+- **数据库迁移 v10**：新增 `messages.tool_use_count` 整型列与覆盖索引 `idx_messages_usage_cover`，`getUsageStats` 不再回表扫大 `blocks` 页；`messages_fts` 重建为只索引 `text` 块的纯文本（排除工具原始日志与内部思考），并拆出 `trg_messages_fts_au_stream` 让流式状态更新不再重复重写索引；迁移框架支持 `afterSql` / `postTransaction` 钩子（`VACUUM` 不能跑在事务内），历史内联图片在事务内一次性迁出并回填。
+- **SQLite 资源封顶**：`cache_size = -4000`（4MB 有界页缓存）、`journal_size_limit = 8MB`，防止大库读写与长轮流式写入把主进程原生内存撑高。
+- **渲染进程减负**：`MarkdownBlock` 流式按 64ms 帧节流（此前每个 `text_delta` 都同步跑 markdown-it + DOMPurify），流式结束立刻无延迟刷新；Shiki 改为按需懒加载单个语言（不再导入时全量预编译 25 种），加载完成后经 `highlighterVersion` 触发补高亮。
+- **长会话渲染**：`ChatView` 首屏只渲染最近 24 条、向上滚动按 24 条增量加载并保持滚动位置；滚动触发器从「遍历全部内容块」改为尾部块 O(1) 指纹；`MessageItem` 折叠详情懒挂载 + `content-visibility: auto`。
+- **工作台内存**：`viewer` store 标签数封顶 8 个、大图 tab id 不再内嵌整串 base64、关闭工作台时释放网页预览与大内容标签。
+
+### 修复
+
+- **工具截图不再丢**：`context.ts` 裁剪旧工具结果时，只有带图 `tool_result` 也会保留（此前按占位符长度比较会把截图整条跳过，图片丢失）。
+- `exporter.ts` 导出时优先用落盘路径而非内联 base64。
+
+### 测试
+
+- 新增 `MessageItem.test.ts`（折叠详情懒挂载、落盘截图走 `shangbo-image://` 懒加载、viewer 标签回收）；补 `context.test.ts`、`repo.test.ts`、`manager.test.ts`、`MarkdownBlock.test.ts`、`markdown.test.ts` 用例。
+- TS 103 文件 750 用例全过；`npm run typecheck`（node + web）通过；`npm run lint` 通过。
+
 ## [0.9.10] - 2026-11-27
 
 浏览器控制真实闭环 + 电脑控制双通道自检与全局急停（Ticket 8）：此前「浏览器控制」页的「导入…」是假按钮、9222 探测不附着 MCP，「电脑控制」页无真实自检且「按 Esc 阻断」为虚假文案，本版本全部打通。

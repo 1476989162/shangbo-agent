@@ -181,6 +181,30 @@ describe('MCP 服务管理器', () => {
     expect(() => manager.shutdownSync()).not.toThrow()
   })
 
+  it('起不来的服务在冷却期内不再反复拉起，强制刷新或清缓存后恢复重试', async () => {
+    settingsStub.servers = [fakeConfig('bad-cool', 'no-such-binary-xyz')]
+    settingsStub.legacy = ['bad-cool']
+    const manager = new McpManager()
+    const { McpClient } = await import('./client')
+    const startSpy = vi.spyOn(McpClient, 'start')
+    try {
+      await expect(manager.toolSchemas()).resolves.toEqual([])
+      expect(startSpy).toHaveBeenCalledTimes(1)
+
+      // 冷却期内再次拉取工具清单不重复 spawn
+      await expect(manager.toolSchemas()).resolves.toEqual([])
+      expect(startSpy).toHaveBeenCalledTimes(1)
+
+      // 强制刷新 status(true) 清除冷却并重试一次
+      const statuses = await manager.status(true)
+      expect(startSpy).toHaveBeenCalledTimes(2)
+      expect(statuses.find((s) => s.id === 'bad-cool')?.state).toBe('error')
+    } finally {
+      startSpy.mockRestore()
+      await manager.shutdown()
+    }
+  })
+
   it('status 返回完整的原始配置字段 (kind, command, args, url)', async () => {
     settingsStub.servers = [
       { id: 'stdio1', name: 'Stdio 1', command: 'node', args: ['-v'], enabled: false },
