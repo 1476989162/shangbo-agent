@@ -160,19 +160,8 @@ describe('Boost 修复深度专项验证', () => {
     })
   })
 
-  describe('3. 经验进化总结长度与去重规范测试', () => {
-    it('普通会话许愿模式自愈总结必须大于等于 20 字符且带完整关键信息', () => {
-      const triggerText = '实现用户中心登录鉴权与验证码校验'
-      const verifyCmd = 'npm test'
-      const modifiedFiles = ['src/auth.ts', 'src/sms.ts']
-
-      const filesPart = modifiedFiles.length > 0 ? ` 涉及文件：${modifiedFiles.join('、')}。` : ''
-      const summary = `【任务目标】${triggerText.slice(0, 80)}\n【验收命令】${verifyCmd}\n【经验总结】执行 ${verifyCmd} 成功通过验收。${filesPart}在类似项目中应遵循相同构建与校验规则。`
-
-      expect(summary.length).toBeGreaterThanOrEqual(20)
-      expect(summary).toContain('【任务目标】')
-      expect(summary).toContain('【验收命令】npm test')
-      expect(summary).toContain('src/auth.ts、src/sms.ts')
-    })
-  })
+  // 原第 3 组「经验进化总结」用例已删除：
+  // 它在测试文件里手抄了一份字符串与匿名函数，即使删掉 agentLoop 的实现也照样全绿，
+  // 属于假测试。真正的提炼逻辑已抽到 lessonDraft.ts，由 lessonDraft.test.ts 覆盖真实实现。
 })
+

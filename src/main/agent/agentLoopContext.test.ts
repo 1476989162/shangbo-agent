@@ -356,3 +356,51 @@ describe('思考截断续写回传工具结果 (Ticket 4)', () => {
     expect(persistedContents).toContain(huge)
   })
 })
+
+/* 会话经验打法注入链路：验证 pitfalls 真的进了本轮运行时上下文，
+ * 而不是"函数返回了字符串但没人用"。删掉 agentLoop 里的注入代码这些用例必红。 */
+describe('经验打法注入链路 (pitfalls 端到端)', () => {
+  async function runAndCapture(text: string, mode: 'chat' | 'wish'): Promise<string> {
+    streamScripts.length = 0
+    updateCalls.length = 0
+    streamMock.mockClear()
+    const userMessage = makeUserMessage('u1', text)
+    ;(globalThis as any).__path = [userMessage]
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '收到' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+    await runAgentLoop(
+      baseHooks() as any,
+      `run-pit-${mode}-${text.length}`,
+      { ...baseConversation },
+      userMessage,
+      { providerId: 'p1', model: 'mock-model' },
+      (() => {}) as any,
+      new AbortController(),
+      { effectiveMode: mode }
+    )
+    return JSON.stringify(streamMock.mock.calls[0]?.[0] ?? {})
+  }
+
+  it('实质任务命中口径词时，注入"数字不对九成是口径"打法', async () => {
+    baseSettings()
+    const flat = await runAndCapture('客户说这个月的运费统计金额少钱了，帮我查一下原因', 'chat')
+    expect(flat).toContain('九成是口径')
+  })
+
+  it('闲聊短句即使含泛化词也不注入执行打法', async () => {
+    baseSettings()
+    // 长度 < 8 且无动作意图 → substantive 为 false，不应注入
+    const flat = await runAndCapture('这是啥', 'chat')
+    expect(flat).not.toContain('九成是口径')
+    expect(flat).not.toContain('先验证你的验证手段')
+  })
+
+  it('只命中泛化词（不对）时不抢领域打法，且短句不注入', async () => {
+    baseSettings()
+    const flat = await runAndCapture('这不对', 'chat')
+    expect(flat).not.toContain('先证伪')
+    expect(flat).not.toContain('先验证你的验证手段')
+  })
+})

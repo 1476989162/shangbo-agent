@@ -21,6 +21,8 @@ import type {
 } from '../../shared/types'
 import { textOf, type LLMMessage } from '../providers/types'
 import { matchReviewIntent, REVIEW_PLAYBOOK } from './playbooks'
+import { matchPitfallPlaybook } from './pitfalls'
+import { deriveLesson } from './lessonDraft'
 import { buildTaskContract, classifyIntent, matchTaskPlaybook } from './intent'
 import { buildRequirementBrief } from './requirement'
 import { lessonForTask, listLessons, markLessonsUsed, upsertLesson } from '../autonomous/store'
@@ -368,6 +370,8 @@ export async function runAgentLoop(
     let errorText: string | null = null
     let wishRetryCount = 0
     let wishVerified = false
+    // 首轮验收失败的真实报错：这是经验库里最值钱的信息，不能被丢掉
+    let firstVerifyError: string | null = null
 
     let finalStopReason = 'stop'
 
@@ -540,6 +544,14 @@ export async function runAgentLoop(
     if (matchReviewIntent(triggerText)) {
       runtimeSections.push(REVIEW_PLAYBOOK.trim())
     }
+
+    // 会话经验提炼：把历史会话里人工核实过的真实踩坑变成命中即注入的打法。
+    // 与 REVIEW_PLAYBOOK 同一机制：只注入一段。
+    // 门控用 substantive（长度≥8 或要求动作）而不是"非 chat 模式"：
+    // "客户说运费统计少钱了帮我查原因"这类实质任务会被 classifyIntent 判成 chat，
+    // 用模式过滤会把真任务挡掉；而"这是啥"这类寒暄本身就过不了 substantive。
+    const pitfallPlaybook = substantive ? matchPitfallPlaybook(triggerText) : ''
+    if (pitfallPlaybook) runtimeSections.push(pitfallPlaybook)
 
     // 许愿任务要留出“改—跑—读错—再改”的空间；32k 预算常在长测试日志后把任务目标裁掉。
     const configuredBudget = getSetting<number>(BUDGET_KEY, DEFAULT_BUDGET_TOKENS)
@@ -898,30 +910,40 @@ export async function runAgentLoop(
                 })
                 wishVerified = true
                 if (getSetting<boolean>('agent.wish.evolve', true)) {
+                  // 只认"真的写进去了"的工具调用：write_file / patch_file / multi_patch_file。
+                  // create_file 不是本仓库工具，已移除；run_command 改文件无法可靠识别路径，不猜。
                   const modifiedFiles = Array.from(
                     new Set(
                       blocks
                         .filter(
                           (b): b is Extract<ContentBlock, { type: 'tool_use' }> =>
                             b.type === 'tool_use' &&
-                            (b.name === 'write_file' || b.name === 'patch_file' || b.name === 'multi_patch_file' || b.name === 'create_file')
+                            (b.name === 'write_file' || b.name === 'patch_file' || b.name === 'multi_patch_file')
                         )
                         .map((b) => (b.input as any)?.path || (b.input as any)?.TargetFile || (b.input as any)?.file)
-                        .filter(Boolean)
+                        .filter((p): p is string => typeof p === 'string' && p.length > 0)
                     )
                   )
-                  const filesPart = modifiedFiles.length > 0 ? ` 涉及文件：${modifiedFiles.join('、')}。` : ''
-                  const summary = `【任务目标】${triggerText.slice(0, 80)}\n【验收命令】${verifyCmd}\n【经验总结】执行 ${verifyCmd} 成功通过验收。${filesPart}在类似项目中应遵循相同构建与校验规则。`
-                  const existing = lessonForTask(conversation.id)
-                  upsertLesson({
-                    id: existing?.id,
-                    title: `${triggerText.slice(0, 30).trim() || '会话'} 验证经验`,
-                    content: summary,
-                    projectPath: conversation.workingDir,
-                    scope: 'project',
-                    sourceTaskId: conversation.id,
-                    confidence: 0.85
+                  // 决策逻辑抽到纯函数，便于真测试；这里只负责落库。
+                  const draft = deriveLesson({
+                    triggerText,
+                    verifyCmd,
+                    retryCount: wishRetryCount,
+                    modifiedFiles,
+                    firstErrorOutput: firstVerifyError
                   })
+                  if (draft) {
+                    const existing = lessonForTask(conversation.id)
+                    upsertLesson({
+                      id: existing?.id,
+                      title: draft.title,
+                      content: draft.content,
+                      projectPath: conversation.workingDir,
+                      scope: 'project',
+                      sourceTaskId: conversation.id,
+                      confidence: draft.confidence
+                    })
+                  }
                 }
                 break
               } catch (testErr: any) {
@@ -929,6 +951,8 @@ export async function runAgentLoop(
                 if (controller.signal.aborted) break
                 wishRetryCount++
                 const errOutput = (testErr.stderr || testErr.stdout || testErr.message || String(testErr)).slice(0, 4000)
+                // 只留首轮：第一次失败的报错才是"最原始的坑"，后续重试的报错已被模型改动污染
+                if (firstVerifyError === null) firstVerifyError = errOutput
                 const fixFeedback = `【许愿模式自动验收未通过（第 ${wishRetryCount}/${maxRetries} 次）】\n执行验收命令 \`${verifyCmd}\` 失败，错误输出：\n\`\`\`\n${errOutput}\n\`\`\`\n请仔细分析报错并调用工具修复，直至验收通过。`
                 appendBlock(blocks, {
                   type: 'text',
