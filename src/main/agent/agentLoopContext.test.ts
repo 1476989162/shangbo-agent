@@ -532,6 +532,107 @@ describe('自愈写库链路 (首轮报错 + 写入成功过滤)', () => {
     expect(lesson.content).not.toContain('src/never-written.ts')
   })
 
+  /* 差一错误回归：verifyRetries=1 时，旧实现在首轮验收失败后注入修复反馈并把计数加到 1，
+   * 下一轮判据 `1 < 1` 不成立，于是"模型改完了却不再验收"，既不验证也不写经验。
+   * 这里断言修复轮之后一定还有第二次验收。 */
+  it('verifyRetries=1 时最后一次修复后仍会跑收尾验收（差一修复）', async () => {
+    Object.assign(settingOverrides, {
+      'agent.wish.evolve': true,
+      'agent.wish.verifyCommand': 'npm test',
+      'agent.wish.verifyRetries': 1
+    })
+    execQueue.length = 0
+    // 第 1 次验收：失败 → 注入修复
+    execQueue.push({ ok: false, stdout: '$ npm test', stderr: 'Error: Cannot find module ./token' })
+    // 第 2 次验收：修复后必须发生（旧实现会漏掉这次），这次通过
+    execQueue.push({ ok: true, stdout: 'Test Files 105 passed (105)' })
+
+    const userMessage = makeUserMessage('u1', '修好登录并跑通验收')
+    ;(globalThis as any).__path = [userMessage]
+
+    // 第 1 轮：不给工具 → 触发首轮验收 → 失败
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '先看看' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+    // 第 2 轮：模型按反馈修复（真实写文件）
+    streamScripts.push(async function* () {
+      yield { type: 'tool_use', id: 'w1', name: 'patch_file', input: { path: 'src/auth.ts' } }
+      yield { type: 'stop', reason: 'stop' }
+    })
+    // 第 3 轮：不给工具 → 必须再次验收
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '修好了' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+
+    await runAgentLoop(
+      baseHooks() as any,
+      'run-evolve-offbyone',
+      { ...baseConversation },
+      userMessage,
+      { providerId: 'p1', model: 'mock-model' },
+      (() => {}) as any,
+      new AbortController(),
+      { effectiveMode: 'wish' }
+    )
+
+    // 关键断言：两次验收都真的执行了（队列被抽空说明第二次验收确实发生）
+    expect(execQueue).toHaveLength(0)
+    // 且最终通过 → 写出经验（若第二次验收被跳过，这里必然是 0）
+    expect(lessonUpserts).toHaveLength(1)
+    const lesson = lessonUpserts[0] as { content: string }
+    expect(lesson.content).toContain('Cannot find module')
+  })
+
+  it('verifyRetries=1 且修复后仍失败时，收尾不再无限循环', async () => {
+    Object.assign(settingOverrides, {
+      'agent.wish.evolve': true,
+      'agent.wish.verifyCommand': 'npm test',
+      'agent.wish.verifyRetries': 1
+    })
+    execQueue.length = 0
+    execQueue.push({ ok: false, stdout: '$ npm test', stderr: 'Error: first failure' })
+    execQueue.push({ ok: false, stdout: '$ npm test', stderr: 'Error: still failing' })
+
+    const userMessage = makeUserMessage('u1', '修好登录并跑通验收')
+    ;(globalThis as any).__path = [userMessage]
+
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '先看看' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+    streamScripts.push(async function* () {
+      yield { type: 'tool_use', id: 'w1', name: 'patch_file', input: { path: 'src/auth.ts' } }
+      yield { type: 'stop', reason: 'stop' }
+    })
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '再修一次' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+    // 兜底：若实现又回到无限循环，这轮会被抽到并留下痕迹
+    streamScripts.push(async function* () {
+      yield { type: 'text', text: '__EXTRA_ROUND__' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+
+    await runAgentLoop(
+      baseHooks() as any,
+      'run-evolve-exhausted',
+      { ...baseConversation },
+      userMessage,
+      { providerId: 'p1', model: 'mock-model' },
+      (() => {}) as any,
+      new AbortController(),
+      { effectiveMode: 'wish' }
+    )
+
+    // 两次验收用尽后必须收尾：不通过就不写经验，也不再多跑一轮
+    expect(execQueue).toHaveLength(0)
+    expect(lessonUpserts).toHaveLength(0)
+    expect(streamScripts).toHaveLength(1)
+  })
+
   it('一次通过且没改文件时不写库（避免模板噪音占满注入额度）', async () => {
     Object.assign(settingOverrides, {
       'agent.wish.evolve': true,

@@ -372,6 +372,12 @@ export async function runAgentLoop(
     let errorText: string | null = null
     let wishRetryCount = 0
     let wishVerified = false
+    // 已经注入过修复反馈、但还没验收的那一轮。差一错误的根源：
+    // 旧判据只看 wishRetryCount < maxRetries，第 N 次修复注入后计数已涨到 maxRetries，
+    // 下一轮就再也进不来验收分支 —— 模型白改一轮，既不验证也不写经验。
+    let wishFixPending = false
+    // 自愈额度用尽仍失败：收尾时如实告知，不把"改完但没验证"当成成功
+    let wishVerifyExhausted = false
     // 首轮验收失败的真实报错：这是经验库里最值钱的信息，不能被丢掉
     let firstVerifyError: string | null = null
 
@@ -503,7 +509,10 @@ export async function runAgentLoop(
     try {
       activeLessons = listLessons({
         projectPath: conversation.workingDir || undefined,
-        limit: agentMode === 'wish' ? 12 : 6
+        limit: agentMode === 'wish' ? 12 : 6,
+        // 带上本轮任务文本：按关键词相关性重排，让同主题经验优先，
+        // 同时把「执行 X 成功通过验收」这类模板经验自动降权
+        query: triggerText
       })
     } catch {
       activeLessons = []
@@ -885,7 +894,9 @@ export async function runAgentLoop(
             agentMode === 'wish' &&
             autoVerify &&
             conversation.workingDir &&
-            wishRetryCount < maxRetries &&
+            // 额度没用完，或上一轮刚做完最后一次修复（wishFixPending）都必须验收：
+            // 后者是差一修复的核心——最后一次修复同样要跑完收尾验收才算闭环。
+            (wishRetryCount < maxRetries || wishFixPending) &&
             !wishVerified
           ) {
             const verifyCmd = await findWishVerifyCommand(conversation.workingDir, triggerText)
@@ -917,6 +928,7 @@ export async function runAgentLoop(
                   signal: controller.signal
                 })
                 wishVerified = true
+                wishFixPending = false
                 if (getSetting<boolean>('agent.wish.evolve', true)) {
                   // 只认"真的写进去了"的工具调用：write_file / patch_file / multi_patch_file。
                   // create_file 不是本仓库工具，已移除；run_command 改文件无法可靠识别路径，不猜。
@@ -971,10 +983,28 @@ export async function runAgentLoop(
               } catch (testErr: any) {
                 // 用户主动停止：直接退出自愈重试，不误触发修复迭代
                 if (controller.signal.aborted) break
-                wishRetryCount++
                 const errOutput = (testErr.stderr || testErr.stdout || testErr.message || String(testErr)).slice(0, 4000)
                 // 只留首轮：第一次失败的报错才是"最原始的坑"，后续重试的报错已被模型改动污染
                 if (firstVerifyError === null) firstVerifyError = errOutput
+                // 这一次验收失败意味着上一轮的修复没成功；先清标记，避免它反复触发验收
+                wishFixPending = false
+                if (wishRetryCount >= maxRetries) {
+                  // 额度用尽：最后一轮修复已经验收过且仍失败，如实收尾，不再循环。
+                  // 之前这里是静默 break，模型改完却连验收都不跑，用户也看不到最终结论。
+                  //
+                  // 只 emit 实时提示、不写进 blocks：失败细节已通过 user 反馈注入过，
+                  // 往 assistant 正文里塞收尾话术会污染最终持久化内容（既有回归用例锁死了这点）。
+                  wishVerifyExhausted = true
+                  emit({
+                    type: 'text_delta',
+                    runId,
+                    conversationId: conversation.id,
+                    messageId: assistantMessage.id,
+                    text: `\n\n_（自动验收未通过，已用尽 ${maxRetries} 次自愈额度，请人工确认后处理。）_`
+                  })
+                  break
+                }
+                wishRetryCount++
                 const fixFeedback = `【许愿模式自动验收未通过（第 ${wishRetryCount}/${maxRetries} 次）】\n执行验收命令 \`${verifyCmd}\` 失败，错误输出：\n\`\`\`\n${errOutput}\n\`\`\`\n请仔细分析报错并调用工具修复，直至验收通过。`
                 appendBlock(blocks, {
                   type: 'text',
@@ -987,6 +1017,9 @@ export async function runAgentLoop(
                   messageId: assistantMessage.id,
                   text: `\n\n_（自动执行验收命令 \`${verifyCmd}\` 失败，正在进行第 ${wishRetryCount}/${maxRetries} 次自愈重试...）_`
                 })
+                // 标记"已注入修复、待验收"：即使这一轮把额度用满，
+                // 下一轮也必须回到验收分支跑完收尾验收（差一修复）
+                wishFixPending = true
                 // 失败反馈以 user 角色注入下一轮：不进 assistant 正文，不污染最终持久化
                 pendingUserFeedback = fixFeedback
                 continue
@@ -1220,6 +1253,16 @@ export async function runAgentLoop(
         appendBlock(blocks, {
           type: 'text',
           text: '（模型返回了空回复。可能是当前模型不支持工具调用，请换一个模型或关闭工具后重试。）'
+        })
+      }
+
+      // 自愈额度用尽仍未通过验收：不给"成功"的错觉。
+      // 只追加说明 + 记日志，不动 status / errorText —— 调度器自己会重跑验收命令判成败，
+      // 而 status=done 配 errorText 会让前端显示成"成功却带错误"的矛盾态。
+      if (wishVerifyExhausted && !wishVerified) {
+        log.warn('[agent] 许愿模式自愈额度用尽，验收未通过', {
+          runId,
+          conversationId: conversation.id
         })
       }
     } catch (error) {

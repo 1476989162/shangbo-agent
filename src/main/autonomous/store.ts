@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { getDb } from '../db'
 import type {
   AutonomousRun,
   AutonomousRunStatus,
@@ -7,6 +6,7 @@ import type {
   AutonomousTaskInput,
   Lesson
 } from '../../shared/types'
+import { getDb } from '../db'
 
 interface TaskRow {
   id: string
@@ -450,18 +450,134 @@ export function countRunsToday(taskId: string): number {
   return row.n
 }
 
+/**
+ * 模板经验识别：早期版本写下的"执行 X 成功通过验收"这类条目。
+ *
+ * 它们的信息量接近零（验收命令 + 一句通过），却因为当初按 0.85 写入而长期占据
+ * 每轮只注入 6 条的头部名额，把真正踩过坑的经验挤下去。这里只降权、不删数据，
+ * 让用户仍能在设置页看到并手动清理。
+ */
+export function isTemplateLesson(lesson: Pick<Lesson, 'content' | 'confidence'>): boolean {
+  const content = lesson.content ?? ''
+  // 真踩坑经验一律不算模板：首轮真实报错 / 【踩坑】段是它存在的理由
+  if (content.includes('首轮真实报错') || content.includes('【踩坑】')) return false
+  // 旧模板的固定话术，或写入时就给了最低置信度的纯改动记录
+  return content.includes('成功通过验收') || lesson.confidence <= 0.5
+}
+
+/** 模板经验的排序惩罚：足够把它压到真踩坑经验之后，又不至于让库空着。 */
+const TEMPLATE_PENALTY = 0.4
+
+/** 停用词/无意义短词，避免"这个""修复"之类把召回带偏。 */
+const STOP_WORDS = new Set([
+  '这个',
+  '那个',
+  '一下',
+  '帮我',
+  '请',
+  '的',
+  '了',
+  '和',
+  '与',
+  '把',
+  '在',
+  '是',
+  'the',
+  'and',
+  'for',
+  'with'
+])
+
+/**
+ * 从当前任务文本里抽关键词，用于相关性加分。
+ *
+ * 中文没有空格分词，整段切片（"升级经验库召回排序逻辑"）永远匹配不上
+ * 另一条经验的标题（"经验库召回排序改造"），等于关键词加分成死代码。
+ * 因此对中文段额外生成相邻二字 bigram：匹配走 includes，bigram 足以覆盖同主题。
+ */
+export function extractLessonKeywords(text: string): string[] {
+  if (!text) return []
+  const words = new Set<string>()
+  const HAN = /\p{Script=Han}/u
+  for (const raw of text.split(/[^\p{Script=Han}\p{L}\p{N}_]+/u)) {
+    const seg = raw.trim()
+    if (seg.length < 2) continue
+    if (STOP_WORDS.has(seg.toLowerCase())) continue
+    if (!HAN.test(seg)) {
+      // 纯英文/数字标识符：整词就是最好的关键词
+      words.add(seg)
+    } else {
+      // 中文段：整段（短词直接可用）+ 全部相邻二字组合
+      words.add(seg)
+      for (let i = 0; i + 1 < seg.length; i++) {
+        const bigram = seg.slice(i, i + 2)
+        if (!STOP_WORDS.has(bigram)) words.add(bigram)
+      }
+    }
+    if (words.size >= 64) break
+  }
+  return Array.from(words)
+}
+
+export interface RankLessonsOptions {
+  /** 当前任务文本；给了才做相关性加分，不给则退化为纯置信度+时效排序 */
+  query?: string
+  limit?: number
+}
+
+/**
+ * 召回排序（纯函数，便于真测试）：置信度打底，模板经验降权，命中任务关键词加分。
+ *
+ * 抽成纯函数的原因和 lessonDraft 一样——排序逻辑埋在 SQL 之后无法被测试直接调用，
+ * 只能靠"改一行看天吃饭"。测试调的是这里导出的真实函数。
+ */
+export function rankLessons(lessons: Lesson[], options: RankLessonsOptions = {}): Lesson[] {
+  const fallback = lessons.length > 0 ? lessons.length : 1
+  const limit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? fallback)))
+  const keywords = extractLessonKeywords(options.query ?? '')
+  const scored = lessons.map((lesson) => {
+    let score = lesson.confidence
+    if (isTemplateLesson(lesson)) score -= TEMPLATE_PENALTY
+    if (keywords.length > 0) {
+      const title = lesson.title ?? ''
+      const content = lesson.content ?? ''
+      let hits = 0
+      for (const kw of keywords) {
+        if (title.includes(kw)) hits += 3
+        else if (content.includes(kw)) hits += 1
+      }
+      // 相关性最多加 0.6：够把同主题的次优经验顶上来，但压不过"真踩过坑"的差距
+      score += Math.min(0.6, hits * 0.06)
+    }
+    return { lesson, score }
+  })
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.lesson.confidence - a.lesson.confidence ||
+      b.lesson.updatedAt - a.lesson.updatedAt
+  )
+  return scored.slice(0, limit).map((s) => s.lesson)
+}
+
 export function listLessons(options?: {
   projectPath?: string | null
   limit?: number
   all?: boolean
+  /** 当前任务文本：给了就按关键词相关性重排（模板经验自动降权） */
+  query?: string
 }): Lesson[] {
   const limit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 100)))
   const projectPath = options?.projectPath?.trim() ?? ''
+  const query = options?.query?.trim() ?? ''
   // 高频路径（runAgentLoop 每轮）走 5 分钟进程缓存：经验库写少读多
   if (!options?.all && limit <= 12) {
-    const cached = getCachedLessons(projectPath, limit)
+    const cached = getCachedLessons(projectPath, limit, query)
     if (cached) return cached
   }
+  // 候选池要比注入名额宽：排序发生在内存里，SQL 只负责先把高置信度的捞出来。
+  // 取 4 倍是为了让被模板经验压住的真经验仍有机会进入重排范围。
+  const poolLimit = options?.all ? limit : Math.min(200, Math.max(limit, limit * 4))
   const rows = projectPath
     ? (getDb()
         .prepare(
@@ -469,43 +585,52 @@ export function listLessons(options?: {
            WHERE scope = 'global' OR (scope = 'project' AND project_path = ?)
            ORDER BY confidence DESC, updated_at DESC LIMIT ?`
         )
-        .all(projectPath, limit) as LessonRow[])
+        .all(projectPath, poolLimit) as LessonRow[])
     : (getDb()
         .prepare(
           `SELECT * FROM lessons
            WHERE scope = 'global'
            ORDER BY confidence DESC, updated_at DESC LIMIT ?`
         )
-        .all(limit) as LessonRow[]);
+        .all(poolLimit) as LessonRow[]);
   if (options?.all) {
     const rowsAll = getDb()
       .prepare('SELECT * FROM lessons ORDER BY confidence DESC, updated_at DESC LIMIT ?')
       .all(limit) as LessonRow[]
     return rowsAll.map(toLesson)
   }
-  const out = rows.map(toLesson)
-  if (limit <= 12) setCachedLessons(projectPath, limit, out)
+  const out = rankLessons(
+    rows.map(toLesson),
+    query ? { query, limit } : { limit }
+  )
+  if (limit <= 12) setCachedLessons(projectPath, limit, query, out)
   return out
 }
 
-/* 经验库进程缓存：key=projectPath+limit，TTL 5 分钟，写时失效 */
+/* 经验库进程缓存：key=projectPath+limit+关键词指纹，TTL 5 分钟，写时失效 */
 const lessonsCache = new Map<string, { at: number; data: Lesson[] }>()
 const LESSONS_CACHE_TTL_MS = 5 * 60_000
-function lessonsCacheKey(projectPath: string, limit: number): string {
-  return `${projectPath}::${limit}`
+function lessonsCacheKey(projectPath: string, limit: number, query = ''): string {
+  // query 必须进 key：不同任务的排序结果不同，混用会把 A 任务的召回喂给 B 任务。
+  // 但直接用原文会让每个新句子都成为新 key，缓存等于没有（上限 50 立刻被打满）。
+  // 这里用「排序后的关键词集合」做指纹：同主题任务复用，异主题隔离。
+  const fingerprint = query
+    ? extractLessonKeywords(query).sort().slice(0, 16).join('|')
+    : ''
+  return `${projectPath}::${limit}::${fingerprint}`
 }
-function getCachedLessons(projectPath: string, limit: number): Lesson[] | null {
-  const e = lessonsCache.get(lessonsCacheKey(projectPath, limit))
+function getCachedLessons(projectPath: string, limit: number, query = ''): Lesson[] | null {
+  const e = lessonsCache.get(lessonsCacheKey(projectPath, limit, query))
   if (!e) return null
   if (Date.now() - e.at > LESSONS_CACHE_TTL_MS) {
-    lessonsCache.delete(lessonsCacheKey(projectPath, limit))
+    lessonsCache.delete(lessonsCacheKey(projectPath, limit, query))
     return null
   }
   return e.data
 }
-function setCachedLessons(projectPath: string, limit: number, data: Lesson[]): void {
+function setCachedLessons(projectPath: string, limit: number, query: string, data: Lesson[]): void {
   // 存浅拷贝，防止调用方改数组污染缓存
-  lessonsCache.set(lessonsCacheKey(projectPath, limit), { at: Date.now(), data: [...data] })
+  lessonsCache.set(lessonsCacheKey(projectPath, limit, query), { at: Date.now(), data: [...data] })
   // 防无界增长
   if (lessonsCache.size > 50) {
     const first = lessonsCache.keys().next().value
