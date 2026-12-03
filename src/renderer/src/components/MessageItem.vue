@@ -12,7 +12,10 @@ const props = defineProps<{
   branch?: BranchInfo | null
   /** 该消息还在队列里没轮到生成回复 */
   queued?: boolean
-  /** 当前视图：代码视图下工具调用详情默认展开，省一次点击 */
+  /**
+   * 当前视图。仅为调用方兼容保留：工具调用详情在任何视图下都默认折叠，
+   * 想看具体参数与结果由用户自己点开，不再按视图自动铺开。
+   */
   workMode?: 'cowork' | 'code'
 }>()
 
@@ -71,9 +74,18 @@ type RenderItem =
  */
 const toggledDetails = ref<Record<string, boolean>>({})
 
-function onDetailToggle(key: string, event: Event): void {
+/**
+ * 只记「用户真的点了」的那一次展开态。
+ *
+ * <details> 的 open 属性被 Vue 改写时，浏览器同样会派发 toggle 事件。若不加区分地
+ * 记录，程序性展开（流式结束、最新截图自动铺开）会被误记成用户意图，此后这张卡
+ * 就再也收不回去。判断依据：DOM 的 open 与本组件此刻期望的展开态相等 → 这次是
+ * 程序同步，跳过；不等 → 用户手动切换了，落库。
+ */
+function onDetailToggle(key: string, event: Event, desiredOpen: boolean): void {
   const el = event.currentTarget as HTMLDetailsElement | null
   if (!el) return
+  if (el.open === desiredOpen) return
   if (toggledDetails.value[key] === el.open) return
   toggledDetails.value = { ...toggledDetails.value, [key]: el.open }
 }
@@ -96,8 +108,10 @@ function isReasoningOpen(key: string): boolean {
 
 function isToolOpen(item: Extract<RenderItem, { kind: 'tool' }>): boolean {
   if (item.key in toggledDetails.value) return Boolean(toggledDetails.value[item.key])
+  // 默认折叠：命令参数与执行结果一律收在摘要行后面，用户点开才挂载。
+  // 唯一例外是带图片的最新结果（截图等），不铺开会看不见内容，但也不占历史消息。
   const hasImg = Boolean(toolImageUrl(item.result?.image))
-  return props.workMode === 'code' || !item.result || (hasImg && (props.isLast || isStreaming.value))
+  return hasImg && (props.isLast || isStreaming.value)
 }
 
 const isUser = computed(() => props.message.role === 'user')
@@ -544,7 +558,7 @@ async function copy(): Promise<void> {
             v-else-if="item.kind === 'reasoning'"
             class="codex-activity reasoning-activity"
             :open="isReasoningOpen(item.key)"
-            @toggle="onDetailToggle(item.key, $event)"
+            @toggle="onDetailToggle(item.key, $event, isReasoningOpen(item.key))"
           >
             <summary>
               <span class="activity-glyph">◌</span>
@@ -567,7 +581,7 @@ async function copy(): Promise<void> {
             class="codex-activity tool-activity"
             :class="[toolKindClass(item.name), { failed: item.result?.isError }]"
             :open="isToolOpen(item)"
-            @toggle="onDetailToggle(item.key, $event)"
+            @toggle="onDetailToggle(item.key, $event, isToolOpen(item))"
           >
             <summary>
               <span class="activity-glyph">{{ toolIcon(item.name) }}</span>

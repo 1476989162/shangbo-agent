@@ -56,3 +56,18 @@ export function hasAssistantReply(
   if (!children) return false
   return children.some((item) => item.role === 'assistant')
 }
+
+/**
+ * 这条用户消息此刻是否真的"还在队列里等前面的跑完"。
+ *
+ * 不能只靠「没有助手回复」来判断：把排队消息转成「中途指导」后，主进程会把它
+ * 从队列摘掉并标记 status='done'，但它永远不会有助手回复挂在下面。
+ * 旧判据会在刷新/切回会话后把它重新显示成「排队中」，
+ * 用户再点一次「指导当前任务」就会把同一句话重复注入正在跑的回合。
+ *
+ * 主进程是权威：排队落库时 status='queued'，开跑、转指导或被清空后都会改回 'done'。
+ * 所以只看 status，不再靠"有没有助手回复"去猜。
+ */
+export function isMessageQueued(message: Message): boolean {
+  return message.role === 'user' && message.status === 'queued'
+}

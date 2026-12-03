@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@shared/types'
-import { buildChildrenByParentId, getBranchInfo, hasAssistantReply } from './messageIndex'
+import { buildChildrenByParentId, getBranchInfo, hasAssistantReply, isMessageQueued } from './messageIndex'
 
 function makeMessage(overrides: Partial<Message> & { id: string }): Message {
   return {
@@ -71,5 +71,26 @@ describe('hasAssistantReply', () => {
     expect(hasAssistantReply('u1', index)).toBe(true)
     expect(hasAssistantReply('u2', index)).toBe(false)
     expect(hasAssistantReply('不存在', index)).toBe(false)
+  })
+})
+
+describe('isMessageQueued', () => {
+  it('以主进程 status 为准：queued 才算排队', () => {
+    expect(isMessageQueued(makeMessage({ id: 'u1', status: 'queued' }))).toBe(true)
+    expect(isMessageQueued(makeMessage({ id: 'u2', status: 'done' }))).toBe(false)
+    expect(isMessageQueued(makeMessage({ id: 'u3', status: 'aborted' }))).toBe(false)
+    expect(isMessageQueued(makeMessage({ id: 'u4', status: 'error' }))).toBe(false)
+  })
+
+  it('已转成中途指导的消息不再显示为排队（否则会重复注入同一句指导）', () => {
+    // 主进程把排队消息转成指导后：摘队列 + status 改 done，但它永远没有助手回复
+    const steered = makeMessage({ id: 'u1', status: 'done' })
+    const index = buildChildrenByParentId([steered])
+    expect(hasAssistantReply('u1', index)).toBe(false) // 旧判据会在这里误判为"排队中"
+    expect(isMessageQueued(steered)).toBe(false) // 新判据正确
+  })
+
+  it('助手消息永远不算排队', () => {
+    expect(isMessageQueued(makeMessage({ id: 'a1', role: 'assistant', status: 'queued' }))).toBe(false)
   })
 })

@@ -664,13 +664,21 @@ export class AgentRuntime {
         repo.updateMessage(item.userMessageId, { status: 'done' })
       } catch { /* 指导送达后的落库标记失败可忽略：内存队列已摘除，界面已更新 */ }
     }
-    running.emit({
-      type: 'text_delta',
-      runId: running.runId,
-      conversationId,
-      messageId: '',
-      text: `\n\n_（已收到你的中途指导：${text.slice(0, 200)}）_`
-    })
+    // 回执必须带真实 messageId：渲染层 text_delta 走 findMessage(event.messageId)，
+    // 传空串会直接 break，界面上一条反馈都没有——用户看到的就是"点了没反应"。
+    // 正在跑的助手消息 id 由 liveBlocks 权威持有（流式正文只在批次边界落库，
+    // 中途读 DB 可能还拿不到这条消息）。
+    const live = this.liveBlocks.get(conversationId)
+    const receiptMessageId = live?.messageId ?? ''
+    if (receiptMessageId) {
+      running.emit({
+        type: 'text_delta',
+        runId: running.runId,
+        conversationId,
+        messageId: receiptMessageId,
+        text: `\n\n_（已收到你的中途指导：${text.slice(0, 200)}）_`
+      })
+    }
     return true
   }
 

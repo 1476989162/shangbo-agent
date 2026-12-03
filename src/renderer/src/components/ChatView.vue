@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { Message } from '@shared/types'
 import { useChatStore } from '../stores/chat'
 import { useViewerStore } from '../stores/viewer'
-import { buildChildrenByParentId, getBranchInfo, hasAssistantReply as hasReply } from '../lib/messageIndex'
+import { buildChildrenByParentId, getBranchInfo, hasAssistantReply as hasReply, isMessageQueued } from '../lib/messageIndex'
 import type { BranchInfo } from '../stores/chat'
 import { t } from '../i18n'
 import MessageItem from './MessageItem.vue'
@@ -219,6 +219,16 @@ function hasAssistantReply(userMessageId: string): boolean {
   return hasReply(userMessageId, childrenByParentId.value)
 }
 
+/**
+ * 是否显示「排队中 + 指导/撤回」那一行。
+ * 以主进程下发的 status 为准：排队落库是 'queued'，开跑或被转成中途指导后改回 'done'。
+ * 旧判据用"没有助手回复"推断，指导送达后消息永远没有助手回复，
+ * 刷新就会重新显示成排队中，再点一次会重复注入同一句指导。
+ */
+function isQueued(message: Message): boolean {
+  return isMessageQueued(message)
+}
+
 const suggestions = [
   '分析当前工作区目录结构，并总结架构特点与核心模块',
   '检查 Git 提交状态与分支变更情况',
@@ -430,7 +440,7 @@ const capabilities = [
             :message="message"
             :is-last="message.id === lastAssistantId && !store.isStreaming"
             :branch="branchInfo(message)"
-            :queued="message.role === 'user' && message.status !== 'aborted' && !hasAssistantReply(message.id)"
+            :queued="isQueued(message)"
             :work-mode="store.viewMode"
             @regenerate="store.regenerate"
             @switch-branch="store.switchBranch"

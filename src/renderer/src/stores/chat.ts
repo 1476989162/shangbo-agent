@@ -1000,17 +1000,12 @@ export const useChatStore = defineStore('chat', () => {
   /** 停止：只中断正在跑的那一轮，队列里排着的会继续接力执行。 */
   /** 该会话中处于排队状态（已落库但尚未开跑）的用户消息 id。 */
   function queuedUserMessageIds(conversationId: string): string[] {
-    const replied = new Set<string>()
-    for (const message of messages.value) {
-      if (message.role === 'assistant' && message.parentId) replied.add(message.parentId)
-    }
+    // 以主进程下发的 status 为准：排队落库是 'queued'，开跑或被转成中途指导后改回 'done'。
+    // 旧判据用"没有助手回复"推断，转成指导的消息永远没有助手回复，
+    // 会被误判成还在排队（再点一次指导就重复注入同一句话）。
     return messages.value
       .filter(
-        (m) =>
-          m.conversationId === conversationId &&
-          m.role === 'user' &&
-          m.status !== 'aborted' &&
-          !replied.has(m.id)
+        (m) => m.conversationId === conversationId && m.role === 'user' && m.status === 'queued'
       )
       .map((m) => m.id)
   }

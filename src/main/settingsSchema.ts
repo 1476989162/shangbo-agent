@@ -27,6 +27,15 @@ export const SettingSchemas: Record<string, z.ZodType> = {
   'agent.unlimitedSteps': z.boolean(),
   // 子任务模型：空=跟随父会话；否则为 `${providerId}::${model}`，由设置页下拉写入。
   'agent.subagent.target': z.string().max(300),
+  // 难度路由：按任务难度自动换子模型（零额外模型调用，纯本地规则判定）。
+  // 三档取值与 agent.subagent.target 同构：空=跟随主模型；`providerId::model`；
+  // 也接受纯模型名（只要该名存在于某个已启用供应商的模型清单里即可）。
+  'agent.modelRouting.enabled': z.boolean(),
+  // 简单档未显式配置时，自动挑一个名字带 flash 的模型（默认开，即"自动调 flash"）。
+  'agent.modelRouting.autoFlash': z.boolean(),
+  'agent.modelRouting.simple': z.string().max(300),
+  'agent.modelRouting.standard': z.string().max(300),
+  'agent.modelRouting.complex': z.string().max(300),
   'agent.toolResultMaxChars': z
     .number()
     .int()

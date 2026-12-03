@@ -35,6 +35,7 @@ import {
   resolveTarget,
   SKIP_THINKING_SUFFIX
 } from './modelRuntime'
+import { planTurnModel } from './modelRouter'
 import { matchPitfallPlaybook } from './pitfalls'
 import { matchReviewIntent, REVIEW_PLAYBOOK } from './playbooks'
 import { buildRequirementBrief } from './requirement'
@@ -100,6 +101,9 @@ function scheduleBackgroundMemoryWork(userText: string, assistantText: string): 
     })()
   })
 }
+
+/** 因"迟到指导"续跑的轮次上限：防止模型每轮都不调工具时无限空转烧 Token。 */
+export const MAX_STEER_RESUMES = 3
 
 /** MCP 远端工具清单缓存：同工作区+读写档 30s 内复用，避免每轮重算。 */
 let mcpSchemasCache: {
@@ -329,10 +333,19 @@ export async function runAgentLoop(
     preemptible?: boolean
   }
 ): Promise<void> {
-    const resolved = resolveTarget(
+    const mainTarget = resolveTarget(
       target.providerId,
       target.model ?? repo.getConversation(conversation.id)?.model
     )
+    // 难度路由：纯本地规则判档 + 按档配置解析模型，解析不出就跟随主模型。
+    // 不为了"判难不难"再烧一次 token，也不在首字路径上加额外往返（关键路径纪律）。
+    const route = planTurnModel(mainTarget, textOf(userMessage.blocks), {
+      wishMode: conversation.mode === 'wish',
+      unlimitedSteps: getSetting<boolean>('agent.unlimitedSteps', false)
+    })
+    let resolved = route.routed
+      ? { providerId: route.providerId, model: route.model, providerName: route.providerName }
+      : mainTarget
 
     const assistantMessage = repo.insertMessage({
       conversationId: conversation.id,
@@ -355,6 +368,20 @@ export async function runAgentLoop(
     })
 
     const blocks: ContentBlock[] = []
+    // 难度路由对用户可见：换模型直接决定回答质量，不写清楚就无法归因
+    // （"这次怎么答得这么浅" / "怎么突然不用主模型了"）。
+    // 只推流 + 落库一次，不额外调模型，也不进 system（保持前缀稳定）。
+    if (route.routed) {
+      const routeNote = `_（难度路由：${route.reason} → ${route.model}）_\n\n`
+      appendBlock(blocks, { type: 'text', text: routeNote })
+      emit({
+        type: 'text_delta',
+        runId,
+        conversationId: conversation.id,
+        messageId: assistantMessage.id,
+        text: routeNote
+      })
+    }
     // usage 口径说明：多步工具循环时上下文历史会逐步增长，每步请求都完整重发，
     // 把各步 promptTokens 相加当成"一次请求的输入"是虚的。因此分开记录：
     // lastUsage = 末次请求的真实规模（展示用），turnUsage = 整轮累计（成本口径），
@@ -370,6 +397,18 @@ export async function runAgentLoop(
     let servedModel = resolved.model
     let status: MessageStatus = 'done'
     let errorText: string | null = null
+    /**
+     * 收尾前收到、已从 hooks 取走但还没送进模型的中途指导。
+     *
+     * 时序坑：指导只在本轮"每步开跑前"取一次。若用户在模型流式生成最后一段回复
+     * 时点"指导当前任务"，这批指导会被本轮取走，但接下来 toolUses 为空、直接 break，
+     * 指导从未进过任何一次请求；而 takeSteeringNotes 已经清空了队列，
+     * 于是它既没在本轮生效，也不会在下一回合生效——表现就是"点了指导没反应"。
+     * 这里把取到的指导暂存，收尾分支若发现还有没消费的指导，就不收尾、再跑一步。
+     */
+    let carrySteering: string[] = []
+    /** 因"迟到指导"续跑的次数上限：防止模型每轮都不调工具时无限空转烧 Token。 */
+    let steerResumeCount = 0
     let wishRetryCount = 0
     let wishVerified = false
     // 已经注入过修复反馈、但还没验收的那一轮。差一错误的根源：
@@ -389,7 +428,7 @@ export async function runAgentLoop(
     const customInstructions = getSetting<string>('agent.instructions', '').trim()
     const effort = getSetting<string>('agent.effort', 'high')
     // 真旋钮：档位按模型家族映射成 API 参数与输出上限，不再只改一句话。
-    const resolvedEffort = resolveEffort(resolved.model, effort)
+    let resolvedEffort = resolveEffort(resolved.model, effort)
     let system = baseSystem
     if (customInstructions) system += `\n\n用户通用指导偏好：\n${customInstructions}`
     if (resolvedEffort.hint) system += resolvedEffort.hint
@@ -747,8 +786,11 @@ export async function runAgentLoop(
         }
         // 裁剪完成后才读图片：被裁掉的历史轮次里的图永远不进内存
         await hydrateContextImages(context)
-        // 中途指导：用户在排队消息上点"指导当前轮"，下一轮请求即带上，不等前面的跑完
-        const steering = hooks.takeSteeringNotes(conversation.id)
+        // 中途指导：用户在排队消息上点"指导当前轮"，下一轮请求即带上，不等前面的跑完。
+        // carrySteering 承接"上一轮本已准备收尾、但收尾前又收到指导"而续跑的补丁：
+        // 那批指导在收尾分支已从 hooks 取走，必须在这里带回来，否则就丢了。
+        const steering = [...carrySteering, ...hooks.takeSteeringNotes(conversation.id)]
+        carrySteering = []
         // system 已冻结：裁剪提示与中途指导下沉到当前 user 消息块，保持前缀字节稳定
         const stepNotices: string[] = []
         if (context.omittedTurns > 0) {
@@ -798,77 +840,119 @@ export async function runAgentLoop(
           assistantMessage.id,
           blocks
         )
-        for await (const chunk of streamWithFallback(
-          {
-            model: resolved.model,
-            system,
-            messages,
-            tools: offeredSchemas,
-            maxTokens: resolvedEffort.maxTokens,
-            reasoningEffort: resolvedEffort.reasoningEffort,
-            promptCache,
-            priority: options?.priority ?? 'chat',
-            preemptible: options?.preemptible ?? false
-          },
-          controller.signal,
-          resolved.providerId,
-          { firstByteTimeoutMs }
-        )) {
-          if (chunk.type === 'text') {
-            streamProcessor.handleTextChunk(chunk.text)
-          } else if (chunk.type === 'reasoning') {
-            streamProcessor.handleReasoningChunk(chunk.text)
-          } else if (chunk.type === 'tool_use') {
-            toolUses.push({ id: chunk.id, name: chunk.name, input: chunk.input })
-          } else if (chunk.type === 'stop') {
-            stopReason = chunk.reason
-          } else if (chunk.type === 'provider_switch') {
-            servedProviderId = chunk.providerId
-            servedModel = chunk.model
-            emit({
-              type: 'provider_switched',
-              runId,
-              conversationId: conversation.id,
-              fromProviderName: chunk.fromProviderName,
-              providerName: chunk.providerName,
-              model: chunk.model,
-              reason: chunk.reason
-            })
-          } else if (chunk.type === 'retry_status') {
-            emit({
-              type: 'retry_status',
-              runId,
-              conversationId: conversation.id,
-              providerName: chunk.providerName,
-              attempt: chunk.attempt,
-              maxAttempts: chunk.maxAttempts,
-              waitMs: chunk.waitMs,
-              reason: chunk.reason
-            })
-          } else if (chunk.type === 'usage') {
-            lastUsage = chunk.usage
-            // 上游只回输出不回输入时，累计输入会恒为 0，UI 上表现为
-            // 「累计输入 0 / 累计输出 N」的自相矛盾。这里留痕，便于定位是
-            // 网关不返回 prompt_tokens，而不是本地统计算错。
-            if (chunk.usage.promptTokens === 0 && chunk.usage.completionTokens > 0) {
-              log.warn(
-                `[usage] ${servedProviderId}/${servedModel} 未返回 prompt_tokens（输出 ${chunk.usage.completionTokens}），输入侧统计会失真`
-              )
+        /**
+         * 一次流式请求。抽成函数是为了难度路由的保底：路由到弱模型后若首字节即失败
+         * （该模型不支持工具调用、模型名 400、鉴权差异等），要能用主模型原地重跑，
+         * 而不是让"自动换模型"把整轮对话打死。显式指定供应商时网关不降级，故这里自己兜。
+         */
+        const runStream = async (providerId: string, model: string): Promise<void> => {
+          const stepEffort = resolveEffort(model, effort)
+          resolvedEffort = stepEffort
+          for await (const chunk of streamWithFallback(
+            {
+              model,
+              system,
+              messages,
+              tools: offeredSchemas,
+              maxTokens: stepEffort.maxTokens,
+              reasoningEffort: stepEffort.reasoningEffort,
+              promptCache,
+              priority: options?.priority ?? 'chat',
+              preemptible: options?.preemptible ?? false
+            },
+            controller.signal,
+            providerId,
+            { firstByteTimeoutMs }
+          )) {
+            if (chunk.type === 'text') {
+              streamProcessor.handleTextChunk(chunk.text)
+            } else if (chunk.type === 'reasoning') {
+              streamProcessor.handleReasoningChunk(chunk.text)
+            } else if (chunk.type === 'tool_use') {
+              toolUses.push({ id: chunk.id, name: chunk.name, input: chunk.input })
+            } else if (chunk.type === 'stop') {
+              stopReason = chunk.reason
+            } else if (chunk.type === 'provider_switch') {
+              servedProviderId = chunk.providerId
+              servedModel = chunk.model
+              emit({
+                type: 'provider_switched',
+                runId,
+                conversationId: conversation.id,
+                fromProviderName: chunk.fromProviderName,
+                providerName: chunk.providerName,
+                model: chunk.model,
+                reason: chunk.reason
+              })
+            } else if (chunk.type === 'retry_status') {
+              emit({
+                type: 'retry_status',
+                runId,
+                conversationId: conversation.id,
+                providerName: chunk.providerName,
+                attempt: chunk.attempt,
+                maxAttempts: chunk.maxAttempts,
+                waitMs: chunk.waitMs,
+                reason: chunk.reason
+              })
+            } else if (chunk.type === 'usage') {
+              lastUsage = chunk.usage
+              // 上游只回输出不回输入时，累计输入会恒为 0，UI 上表现为
+              // 「累计输入 0 / 累计输出 N」的自相矛盾。这里留痕，便于定位是
+              // 网关不返回 prompt_tokens，而不是本地统计算错。
+              if (chunk.usage.promptTokens === 0 && chunk.usage.completionTokens > 0) {
+                log.warn(
+                  `[usage] ${servedProviderId}/${servedModel} 未返回 prompt_tokens（输出 ${chunk.usage.completionTokens}），输入侧统计会失真`
+                )
+              }
+              turnPromptTokens += chunk.usage.promptTokens
+              turnCompletionTokens += chunk.usage.completionTokens
+              turnCacheReadTokens += chunk.usage.cacheReadTokens ?? 0
+              turnCacheWriteTokens += chunk.usage.cacheWriteTokens ?? 0
+              requestCount++
+              // 渲染端靠这个事件实时刷新 token 用量；只落库不发事件，UI 上的用量就永远是空的
+              emit({
+                type: 'usage',
+                runId,
+                conversationId: conversation.id,
+                messageId: assistantMessage.id,
+                usage: chunk.usage
+              })
             }
-            turnPromptTokens += chunk.usage.promptTokens
-            turnCompletionTokens += chunk.usage.completionTokens
-            turnCacheReadTokens += chunk.usage.cacheReadTokens ?? 0
-            turnCacheWriteTokens += chunk.usage.cacheWriteTokens ?? 0
-            requestCount++
-            // 渲染端靠这个事件实时刷新 token 用量；只落库不发事件，UI 上的用量就永远是空的
-            emit({
-              type: 'usage',
-              runId,
-              conversationId: conversation.id,
-              messageId: assistantMessage.id,
-              usage: chunk.usage
-            })
           }
+        }
+
+        try {
+          await runStream(resolved.providerId, resolved.model)
+        } catch (streamErr) {
+          // 只对"路由换过模型 + 一步都没跑成 + 一个字都没产出"的情况回落。
+          // 已经产出内容（或已经跑过多步）时重跑会重复输出、重复调工具，宁可如实报错。
+          const producedNothing =
+            stepCount === 1 &&
+            toolUses.length === 0 &&
+            !blocks.some((b) => (b.type === 'text' || b.type === 'reasoning') && b.text.trim().length > 0)
+          const sameAsMain =
+            resolved.providerId === mainTarget.providerId && resolved.model === mainTarget.model
+          if (controller.signal.aborted || !route.routed || sameAsMain || !producedNothing) {
+            throw streamErr
+          }
+          log.warn(
+            `[agent] 难度路由到 ${resolved.providerName}/${resolved.model} 首次请求失败，回落主模型 ${mainTarget.providerName}/${mainTarget.model}`,
+            streamErr
+          )
+          const fallbackNote = `\n\n_（${route.tier === 'simple' ? '简单' : route.tier === 'complex' ? '复杂' : '标准'}任务原已切到 ${resolved.model}，该模型首次请求失败，已回落主模型 ${mainTarget.model} 重跑。）_\n\n`
+          appendBlock(blocks, { type: 'text', text: fallbackNote })
+          emit({
+            type: 'text_delta',
+            runId,
+            conversationId: conversation.id,
+            messageId: assistantMessage.id,
+            text: fallbackNote
+          })
+          resolved = mainTarget
+          servedProviderId = mainTarget.providerId
+          servedModel = mainTarget.model
+          await runStream(mainTarget.providerId, mainTarget.model)
         }
         streamProcessor.flush()
 
@@ -1029,6 +1113,28 @@ export async function runAgentLoop(
                 pendingUserFeedback = fixFeedback
                 continue
               }
+            }
+          }
+          // 收尾前兜住"迟到指导"：steering 是本次请求已经带上的一批，
+          // 但用户完全可能在模型流式生成期间才点"指导当前任务"——那批只进了 hooks 的暂存区，
+          // 本次请求已经发出去、不可能再带上。若此时直接 break，本轮就此结束，
+          // 用户看到的是"点了指导，任务毫无变化"。
+          // 所以收尾前再取一次：真有新到的指导就不收尾，再跑一步把它送进模型。
+          if (!controller.signal.aborted && steerResumeCount < MAX_STEER_RESUMES) {
+            const lateSteering = hooks.takeSteeringNotes(conversation.id)
+            if (lateSteering.length > 0) {
+              steerResumeCount++
+              carrySteering = lateSteering
+              const steerNotice = `\n\n_（收到中途指导，按你的新要求继续处理。）_`
+              appendBlock(blocks, { type: 'text', text: steerNotice })
+              emit({
+                type: 'text_delta',
+                runId,
+                conversationId: conversation.id,
+                messageId: assistantMessage.id,
+                text: steerNotice
+              })
+              continue
             }
           }
           break

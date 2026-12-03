@@ -64,6 +64,38 @@ describe('MessageItem 折叠详情懒挂载与落盘工具截图', () => {
     expect(wrapper.html()).toContain('HUGE_TOOL_OUTPUT_BODY')
   })
 
+  it('代码视图下命令类工具默认折叠，展开后还能再收起（自动展开不被误记为用户意图）', async () => {
+    const msg = makeAssistantMessage([
+      { type: 'tool_use', id: 't1', name: 'run_command', input: { command: 'npm run typecheck' } },
+      { type: 'tool_result', toolUseId: 't1', content: 'exit code 2', isError: false }
+    ])
+
+    const wrapper = mount(MessageItem, {
+      props: { message: msg, isLast: true, workMode: 'code' }
+    })
+    mounted.push(wrapper)
+    await nextTick()
+
+    const details = wrapper.find('details.tool-activity').element as HTMLDetailsElement
+    expect(details.open).toBe(false)
+    expect(wrapper.findAll('.activity-detail')).toHaveLength(0)
+    expect(wrapper.html()).not.toContain('exit code 2')
+
+    // 用户点开
+    details.open = true
+    details.dispatchEvent(new Event('toggle'))
+    await nextTick()
+    expect(wrapper.findAll('.activity-detail')).toHaveLength(1)
+    expect(wrapper.html()).toContain('exit code 2')
+
+    // 用户收起：必须真的能收起，不能被记成"曾经展开"而卡住
+    details.open = false
+    details.dispatchEvent(new Event('toggle'))
+    await nextTick()
+    expect(details.open).toBe(false)
+    expect(wrapper.findAll('.activity-detail')).toHaveLength(0)
+  })
+
   it('工具截图优先通过 shangbo-image:// 懒加载，旧消息默认折叠、最新消息自动展开', async () => {
     const msg = makeAssistantMessage([
       { type: 'tool_use', id: 't1', name: 'computer_screenshot', input: {} },

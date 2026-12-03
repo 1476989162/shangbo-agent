@@ -142,4 +142,20 @@ describe('设置写入白名单 (parseSettingValue)', () => {
       parseSettingValue('providers.reasoningPatterns', Array.from({ length: 101 }, () => 'p'))
     ).toThrow()
   })
+
+  it('难度路由四键：开关布尔、三档模型为字符串，类型不符被拒', () => {
+    // 开关
+    expect(parseSettingValue('agent.modelRouting.enabled', true)).toBe(true)
+    expect(parseSettingValue('agent.modelRouting.autoFlash', false)).toBe(false)
+    expect(() => parseSettingValue('agent.modelRouting.enabled', 'true')).toThrow()
+
+    // 三档模型：空串（跟随主模型）、providerId::model、纯模型名都要能写
+    for (const key of ['agent.modelRouting.simple', 'agent.modelRouting.standard', 'agent.modelRouting.complex']) {
+      expect(parseSettingValue(key, ''), key).toBe('')
+      expect(parseSettingValue(key, 'p1::gemini-2.5-flash'), key).toBe('p1::gemini-2.5-flash')
+      expect(parseSettingValue(key, 'gemini-2.5-flash'), key).toBe('gemini-2.5-flash')
+      expect(() => parseSettingValue(key, 1), key).toThrow()
+      expect(() => parseSettingValue(key, 'x'.repeat(301)), key).toThrow()
+    }
+  })
 })

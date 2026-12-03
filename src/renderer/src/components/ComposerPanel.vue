@@ -11,6 +11,7 @@ import {
   MAX_IMAGE_COUNT,
   resolveModelContextLimit
 } from './composerPresentation'
+import { readDraft, saveDraft } from './composerDrafts'
 
 /**
  * 待发送图片在渲染层的形态。
@@ -29,6 +30,13 @@ const emit = defineEmits<{ openSettings: [tab?: string] }>()
 const store = useChatStore()
 
 const draft = ref('')
+/**
+ * 草稿按会话隔离：draftByConversation[conversationId] = 该会话尚未发送的文本。
+ * 早期 draft 是组件级单值，切到别的话题时上一条没发出去的文字会跟着跑过去，
+ * 像是「通用输入框」。这里在切换会话前把草稿存回原会话，切进来后再取回自己的。
+ * 用 Map 而不是 ref<Record>：草稿只需要内部读写，不必触发额外的响应式派发。
+ */
+const draftByConversation = new Map<string, string>()
 const pendingImages = ref<PendingImage[]>([])
 const imageHint = ref<string | null>(null)
 const previewImage = ref<string | null>(null)
@@ -186,7 +194,9 @@ async function submit(): Promise<void> {
   // 不再因为「正在生成」而拒绝提交：主进程会把它排进队列，接在当前回合之后
   if (!text && images.length === 0) return
   const anchor = editing.value?.parentId
+  // 清空输入框的同时抹掉本会话留存草稿，避免切走再切回来时把已发内容又捡回来
   draft.value = ''
+  flushDraft(store.activeConversationId)
   clearPendingImages()
   editing.value = null
   await nextTick()
@@ -207,6 +217,7 @@ function editMessage(payload: { content: string; parentId: string | null }): voi
 /** 快捷建议只负责填充草稿，不直接发送。 */
 function setDraft(text: string): void {
   draft.value = text
+  flushDraft(store.activeConversationId)
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -492,12 +503,37 @@ const currentEffort = computed(() => {
   return effortOptions.find((opt) => opt.value === store.effortLevel) ?? effortOptions[3]
 })
 
+/*
+ * 会话切换时换草稿：
+ * - flushDraft 把当前文本存回「刚才那个会话」的键上；
+ * - 切到新会话就取它自己的草稿，没有则清空。
+ * 编辑重发态属于某一个会话的分支，切走即作废，避免在新话题里以旧锚点发出去。
+ */
+function flushDraft(conversationId: string | null): void {
+  saveDraft(draftByConversation, conversationId, draft.value)
+}
+
+watch(
+  () => store.activeConversationId,
+  (nextId, prevId) => {
+    flushDraft(prevId ?? null)
+    editing.value = null
+    draft.value = readDraft(draftByConversation, nextId)
+    // 待发图片不做跨会话搬运：它们的 objectURL 与体积都只属于原会话，切走即回收
+    clearPendingImages()
+    void nextTick(() => {
+      autoGrow()
+    })
+  }
+)
+
 onMounted(() => {
   void loadContextBudgetSetting()
   void loadContextStatics()
 })
 
 onBeforeUnmount(() => {
+  flushDraft(store.activeConversationId)
   if (imageHintTimer) clearTimeout(imageHintTimer)
   clearPendingImages()
 })

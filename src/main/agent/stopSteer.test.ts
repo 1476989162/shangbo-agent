@@ -219,7 +219,7 @@ describe('队列插话指导 steerRunningRound', () => {
   }
 
   it('排队消息转指导：摘队列 + 暂存 + 界面收到回执', async () => {
-    const { emit } = collector()
+    const { events, emit } = collector()
     runtime.send({ conversationId: 'c1', parentMessageId: null, content: 'A 的问题' }, emit)
     await tick()
     // A 跑中时连发 B
@@ -244,6 +244,15 @@ describe('队列插话指导 steerRunningRound', () => {
     expect(runtime.takeSteeringNotes('c1')).toEqual(['别删 node_modules'])
     // 取走后清空
     expect(runtime.takeSteeringNotes('c1')).toEqual([])
+
+    // 回执必须带真实 messageId：渲染层 text_delta 走 findMessage(messageId)，
+    // 空串会被直接丢弃，用户界面上一条反馈都看不到（表现为"点了指导没反应"）。
+    const receipt = events.find(
+      (e) => e.type === 'text_delta' && e.text.includes('已收到你的中途指导')
+    )
+    expect(receipt).toBeDefined()
+    expect(receipt && 'messageId' in receipt ? receipt.messageId : '').toBeTruthy()
+    expect(receipt && 'messageId' in receipt ? receipt.messageId : '').not.toBe('')
   })
 
   it('无在跑回合时返回 false（指导无处投递）', async () => {

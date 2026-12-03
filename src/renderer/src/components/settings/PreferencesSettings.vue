@@ -76,8 +76,15 @@ async function setAutonomyLevel(level: 'strict' | 'balanced' | 'trusted'): Promi
 const unlimitedSteps = ref(false)
 const subagentTarget = ref('')
 
-/** 子任务模型下拉：跟随主模型 + 已启用供应商的可见模型。 */
-const subagentModelOptions = computed(() =>
+// 难度路由：按任务难度自动换子模型（简单档默认自动挑 flash）
+const routingEnabled = ref(true)
+const routingAutoFlash = ref(true)
+const routingSimple = ref('')
+const routingStandard = ref('')
+const routingComplex = ref('')
+
+/** 模型下拉选项：跟随主模型 + 已启用供应商的可见模型（值用 providerId::model）。 */
+const modelTargetOptions = computed(() =>
   store.usableProviders.flatMap((provider) =>
     provider.models
       .filter((model) => !store.isModelHidden(provider.id, model))
@@ -87,6 +94,39 @@ const subagentModelOptions = computed(() =>
       }))
   )
 )
+
+/** 子任务模型下拉：与难度路由同源。 */
+const subagentModelOptions = modelTargetOptions
+
+async function toggleRouting(): Promise<void> {
+  await window.shangbo.settings.set('agent.modelRouting.enabled', routingEnabled.value)
+  emit('feedback', {
+    ok: true,
+    message: routingEnabled.value
+      ? '已开启难度路由：简单任务自动切到指定/自动挑选的 flash 模型。'
+      : '已关闭难度路由，全部跟随主模型。'
+  })
+}
+
+async function toggleRoutingAutoFlash(): Promise<void> {
+  await window.shangbo.settings.set('agent.modelRouting.autoFlash', routingAutoFlash.value)
+  emit('feedback', {
+    ok: true,
+    message: routingAutoFlash.value
+      ? '简单任务未指定模型时，自动挑一个 flash 模型。'
+      : '简单任务未指定模型时，跟随主模型。'
+  })
+}
+
+async function saveRoutingTier(tier: 'simple' | 'standard' | 'complex'): Promise<void> {
+  const value =
+    tier === 'simple' ? routingSimple.value : tier === 'standard' ? routingStandard.value : routingComplex.value
+  await window.shangbo.settings.set(`agent.modelRouting.${tier}`, value)
+  emit('feedback', {
+    ok: true,
+    message: value ? `已设置该难度档模型：${value.split('::').pop()}` : '该难度档已恢复跟随主模型'
+  })
+}
 
 async function toggleUnlimitedSteps(): Promise<void> {
   await window.shangbo.settings.set('agent.unlimitedSteps', unlimitedSteps.value)
@@ -140,6 +180,11 @@ onMounted(async () => {
     injectionLlm.value = (settings['agent.safety.injectionLlm'] as boolean) ?? false
     unlimitedSteps.value = (settings['agent.unlimitedSteps'] as boolean) ?? false
     subagentTarget.value = (settings['agent.subagent.target'] as string) ?? ''
+    routingEnabled.value = (settings['agent.modelRouting.enabled'] as boolean) ?? true
+    routingAutoFlash.value = (settings['agent.modelRouting.autoFlash'] as boolean) ?? true
+    routingSimple.value = (settings['agent.modelRouting.simple'] as string) ?? ''
+    routingStandard.value = (settings['agent.modelRouting.standard'] as string) ?? ''
+    routingComplex.value = (settings['agent.modelRouting.complex'] as string) ?? ''
   } catch {
     // 读不到就用默认值
   }
@@ -276,6 +321,70 @@ onBeforeUnmount(() => {
           <input v-model="unlimitedSteps" type="checkbox" @change="toggleUnlimitedSteps" />
           <span class="switch-slider" />
         </label>
+      </div>
+
+      <div class="setting-row">
+        <div class="row-text">
+          <span class="setting-label">难度路由（按任务难度自动换模型）</span>
+          <span class="row-sub">
+            简单任务（短问答、无动作、无代码）自动切到下面指定的 flash 模型；复杂任务一律不降级。
+            判定是本地规则，不额外调用模型、不增加首字延迟；切换后的模型会显示在回复气泡上，首次请求失败会自动回落主模型。
+          </span>
+        </div>
+        <label class="switch-control">
+          <input v-model="routingEnabled" type="checkbox" @change="toggleRouting" />
+          <span class="switch-slider" />
+        </label>
+      </div>
+
+      <div v-if="routingEnabled" class="setting-row">
+        <div class="row-text">
+          <span class="setting-label">简单档未指定时自动挑 flash</span>
+          <span class="row-sub">打开后，简单档留空也会自动选一个名字带 flash 的模型（与主模型相同时不切换）。</span>
+        </div>
+        <label class="switch-control">
+          <input v-model="routingAutoFlash" type="checkbox" @change="toggleRoutingAutoFlash" />
+          <span class="switch-slider" />
+        </label>
+      </div>
+
+      <div v-if="routingEnabled" class="setting-row">
+        <div class="row-text">
+          <span class="setting-label">简单任务模型</span>
+          <span class="row-sub">短问答走这里。留空则按上面的自动 flash 规则。</span>
+        </div>
+        <select v-model="routingSimple" class="submodal-input" @change="saveRoutingTier('simple')">
+          <option value="">跟随主模型</option>
+          <option v-for="option in modelTargetOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+      </div>
+
+      <div v-if="routingEnabled" class="setting-row">
+        <div class="row-text">
+          <span class="setting-label">标准任务模型</span>
+          <span class="row-sub">要动文件、跑命令、带代码的任务。留空跟随主模型（默认不降级）。</span>
+        </div>
+        <select v-model="routingStandard" class="submodal-input" @change="saveRoutingTier('standard')">
+          <option value="">跟随主模型</option>
+          <option v-for="option in modelTargetOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+      </div>
+
+      <div v-if="routingEnabled" class="setting-row">
+        <div class="row-text">
+          <span class="setting-label">复杂任务模型</span>
+          <span class="row-sub">重构、排查、审查、跨文件、许愿模式等。留空跟随主模型。</span>
+        </div>
+        <select v-model="routingComplex" class="submodal-input" @change="saveRoutingTier('complex')">
+          <option value="">跟随主模型</option>
+          <option v-for="option in modelTargetOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
       </div>
 
       <div class="setting-row">
