@@ -2,11 +2,20 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { handleRemoteRequest } from './handler'
 import { agentRuntime } from '../agent/runtime'
 import { PHONE_OFFLINE_MS, MAX_DECRYPT_FAILURES } from './client'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+/* 每个测试文件独占一个临时 userData 目录：
+   '/tmp/shangbo-test' 在 Windows 上会落到同一个真实目录，多个文件并发打开
+   同一个 SQLite 库会偶发 "disk I/O error"，这里改为进程内唯一目录。 */
+const TEST_USER_DATA = mkdtempSync(join(tmpdir(), 'shangbo-test-'))
+
 
 /* 阶段5：审批绑定、远程策略、自动批准隔离、失败保护常量、超时语义。 */
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp/shangbo-test' }
+  app: { getPath: () => TEST_USER_DATA }
 }))
 
 const conversations = new Map<string, { id: string; title: string }>()

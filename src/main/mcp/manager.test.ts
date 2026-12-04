@@ -48,13 +48,23 @@ describe('MCP 服务管理器', () => {
     for (const s of BUILTIN_MCP_SERVERS) {
       // stdio 要求 command，Streamable HTTP（magpie-vision/image）要求 url
       expect(s.url || s.command).toBeTruthy()
-      // Magpie 识图/生图默认关闭：网关不一定开着，用户手动启用
-      if (s.id === 'magpie-vision' || s.id === 'magpie-image') {
+      // 会读写真实桌面/需要用户显式授权的默认关闭：
+      // magpie-* 网关不一定开着；cua-driver 会真点击真键入
+      if (s.id === 'magpie-vision' || s.id === 'magpie-image' || s.id === 'cua-driver') {
         expect(s.enabled).toBe(false)
         continue
       }
       expect(s.enabled).toBe(true)
     }
+  })
+
+  it('cua-driver 走 stdio mcp 子命令，且命令可定位', () => {
+    const cua = BUILTIN_MCP_SERVERS.find((s) => s.id === 'cua-driver')
+    expect(cua).toBeTruthy()
+    expect(cua?.args).toEqual(['mcp'])
+    expect(cua?.url).toBeUndefined()
+    // 装了就是绝对路径，没装回落 PATH 上的名字（交给 spawn 报 ENOENT）
+    expect(cua?.command).toMatch(/cua-driver(\.exe)?$/)
   })
 
   it('空数组回落内置：0.8.1 开关残留不再清空列表', () => {
@@ -82,15 +92,37 @@ describe('MCP 服务管理器', () => {
   })
 
   it('旧版快照自动补齐新增内置项，用户改过的保留', () => {
-    const old = BUILTIN_MCP_SERVERS.filter((s) => s.id !== 'magpie-vision' && s.id !== 'magpie-image').map((s) => ({
+    // 模拟用户库里的真实旧快照：只有 0.73 之前那 10 项（无 cua-driver），
+    // 这正是升级后「连接器里看不到 Cua Driver」的实际成因，必须能自动补出。
+    const OLD_IDS = [
+      'memory',
+      'fetch',
+      'playwright',
+      'github',
+      'chrome-devtools',
+      'context7',
+      'duckduckgo',
+      'docker',
+      'magpie-vision',
+      'magpie-image'
+    ]
+    const old = BUILTIN_MCP_SERVERS.filter((s) => OLD_IDS.includes(s.id)).map((s) => ({
       ...s,
       enabled: s.id === 'memory' ? false : s.enabled
     }))
+    expect(old).toHaveLength(10)
+    expect(old.some((s) => s.id === 'cua-driver')).toBe(false)
+
     const merged = mergeBuiltinServers(old)
+    // 新增内置项补齐（含 cua-driver）
+    expect(merged.find((s) => s.id === 'cua-driver')).toBeTruthy()
     expect(merged.find((s) => s.id === 'magpie-vision')).toBeTruthy()
     expect(merged.find((s) => s.id === 'magpie-image')).toBeTruthy()
     // 用户关掉的 memory 保持关闭，不被内置覆盖
     expect(merged.find((s) => s.id === 'memory')?.enabled).toBe(false)
+    // 补齐后总数 = 内置全量，且补出来的 cua-driver 沿用内置默认（关闭）
+    expect(merged).toHaveLength(BUILTIN_MCP_SERVERS.length)
+    expect(merged.find((s) => s.id === 'cua-driver')?.enabled).toBe(false)
   })
 
   it('Magpie 识图/生图走 HTTP，默认关闭', () => {
@@ -223,5 +255,44 @@ describe('MCP 服务管理器', () => {
     expect(http).toBeDefined()
     expect(http?.kind).toBe('http')
     expect(http?.url).toBe('http://127.0.0.1:34254')
+  })
+
+  it('status 里 cua-driver 始终在列表中（用户旧快照/白名单都挡不住它出现）', async () => {
+    // 复现用户实况：库里是升级前的 10 项旧快照，且白名单里没有 cua-driver。
+    const OLD_IDS = [
+      'memory',
+      'fetch',
+      'playwright',
+      'github',
+      'chrome-devtools',
+      'context7',
+      'duckduckgo',
+      'docker',
+      'magpie-vision',
+      'magpie-image'
+    ]
+    settingsStub.servers = BUILTIN_MCP_SERVERS.filter((s) => OLD_IDS.includes(s.id)).map((s) => ({
+      id: s.id,
+      name: s.name,
+      command: s.command,
+      args: s.args,
+      url: s.url,
+      enabled: false
+    })) as McpServerConfig[]
+    // 空白名单 = 用户把所有服务都关着：status() 不会真去拉任何子进程，
+    // 但仍必须把补齐后的内置项（含 cua-driver）列出来供用户打开。
+    settingsStub.legacy = []
+
+    const manager = new McpManager()
+    const statuses = await manager.status(true)
+    const cua = statuses.find((s) => s.id === 'cua-driver')
+    // 关键：必须出现在连接器列表里，否则用户根本无从打开
+    expect(cua).toBeDefined()
+    expect(cua?.name).toBe('Cua Driver（后台桌面操作）')
+    // 白名单没勾它 => 关闭态，但条目可见、命令可定位
+    expect(cua?.enabled).toBe(false)
+    expect(cua?.state).toBe('disabled')
+    expect(cua?.args).toEqual(['mcp'])
+    expect(cua?.command).toMatch(/cua-driver(\.exe)?$/)
   })
 })

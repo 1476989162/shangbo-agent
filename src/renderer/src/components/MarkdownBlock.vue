@@ -4,11 +4,13 @@ import {
   handleViewerLinkClick,
   highlighterReady,
   highlighterVersion,
-  renderMarkdown
+  renderMarkdown,
+  resolveViewerRelPath
 } from '../lib/markdown'
 import { isDark } from '../lib/theme'
 import { useChatStore } from '../stores/chat'
 import { useViewerStore } from '../stores/viewer'
+import ImageLightbox from './ImageLightbox.vue'
 
 const STREAM_RENDER_INTERVAL_MS = 64
 
@@ -21,6 +23,16 @@ const props = defineProps<{
 const chat = useChatStore()
 const viewer = useViewerStore()
 const root = ref<HTMLElement | null>(null)
+const previewImage = ref<string | null>(null)
+
+function openPreviewInViewer(): void {
+  if (!previewImage.value) return
+  try {
+    viewer.openImage('图片预览', previewImage.value)
+  } catch {
+    // 右侧打不开也不影响灯箱继续看
+  }
+}
 
 /**
  * 流式按帧节流：每个 text_delta 都同步跑 markdown-it + DOMPurify 会把渲染进程
@@ -96,6 +108,38 @@ const html = computed(() => {
 })
 
 function onClick(event: MouseEvent): void {
+  const imgTarget = (event.target as HTMLElement | null)?.closest?.('img') as HTMLImageElement | null
+  if (imgTarget) {
+    const raw = imgTarget.getAttribute('src') ?? ''
+    // 远端 / 已落盘协议图：直接灯箱放大
+    if (/^(https?:\/\/|data:|blob:|shangbo-image:\/\/)/i.test(raw)) {
+      previewImage.value = imgTarget.src
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+    // 本地相对路径图（如 outputs/xxx.png）：走 file 通道进右侧查看器，
+    // 用户点一下就能看大图，不用再复制路径去文件面板里翻。
+    const convo = chat.activeConversationId
+    if (convo) {
+      let candidate = raw.trim()
+      if (/^file:\/\//i.test(candidate)) candidate = candidate.replace(/^file:\/\/\/?/i, '')
+      const rel = resolveViewerRelPath(candidate, chat.activeConversation?.workingDir ?? null)
+      if (rel) {
+        void viewer.openFile(convo, rel)
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+    }
+    // 兜底：给灯箱一次机会（可能仍是坏图，但不比现在更差）
+    if (imgTarget.src) {
+      previewImage.value = imgTarget.src
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+  }
   const handled = handleViewerLinkClick(
     event,
     { openWeb: (url) => viewer.openWeb(url), openFile: (id, rel) => viewer.openFile(id, rel) },
@@ -108,4 +152,18 @@ function onClick(event: MouseEvent): void {
 
 <template>
   <div ref="root" class="markdown" v-html="html" @click="onClick" />
+  <ImageLightbox
+    v-if="previewImage"
+    :src="previewImage"
+    alt="图片预览"
+    :show-open-in-viewer="true"
+    @close="previewImage = null"
+    @open-in-viewer="openPreviewInViewer"
+  />
 </template>
+
+<style scoped>
+.markdown :deep(img) {
+  cursor: zoom-in;
+}
+</style>

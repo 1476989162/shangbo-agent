@@ -6,6 +6,7 @@ import type { BranchInfo } from '../stores/chat'
 import { useViewerStore } from '../stores/viewer'
 import { t } from '../i18n'
 import MarkdownBlock from './MarkdownBlock.vue'
+import ImageLightbox from './ImageLightbox.vue'
 const props = defineProps<{
   message: Message
   isLast: boolean
@@ -163,20 +164,20 @@ const userImages = computed(() => {
   return urls
 })
 
-/** 点击放大：同一张图换成 img 标签直接铺满，Esc 或点击空白关闭。 */
+/** 点击放大：主界面图片点一下直接进全屏灯箱（滚轮缩放/拖拽），灯箱里可再转右侧查看器。 */
 const previewImage = ref<string | null>(null)
 const viewer = useViewerStore()
 
-function onPreviewKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') previewImage.value = null
+function openImageInViewer(src: string, _index: number): void {
+  previewImage.value = src
 }
 
-/** 聊天图片点一下进右侧查看器（大图细看），同时保留原全屏放大兜底。 */
-function openImageInViewer(src: string, index: number): void {
+function openPreviewInViewer(): void {
+  if (!previewImage.value) return
   try {
-    viewer.openImage(`图片 ${index + 1}`, src)
+    viewer.openImage('图片预览', previewImage.value)
   } catch {
-    previewImage.value = src
+    // 右侧打不开也不影响灯箱继续看
   }
 }
 const renderItems = computed<RenderItem[]>(() => {
@@ -475,7 +476,7 @@ async function copy(): Promise<void> {
             loading="lazy"
             decoding="async"
             :alt="`图片 ${index + 1}`"
-            title="点击在右侧查看器中打开"
+            title="点击放大预览"
             @click="openImageInViewer(src, index)"
           />        </div>
         <p v-if="textContent" class="user-text">{{ textContent }}</p>
@@ -614,8 +615,8 @@ async function copy(): Promise<void> {
                   loading="lazy"
                   decoding="async"
                   alt="工具结果图片"
-                  title="点击在右侧查看器中打开"
-                  @click="toolImageUrl(item.result.image) && viewer.openImage('工具结果图片', toolImageUrl(item.result.image)!)"
+                  title="点击放大预览"
+                  @click="toolImageUrl(item.result.image) && (previewImage = toolImageUrl(item.result.image)!)"
                 />
                 <pre class="activity-pre mono">{{ item.result.content }}</pre>
               </template>
@@ -712,16 +713,15 @@ async function copy(): Promise<void> {
     </template>
   </article>
 
-  <!-- 图片放大遮罩：Esc 或点击空白关闭 -->
-  <div
+  <!-- 图片放大灯箱：滚轮缩放 / 拖拽 / 双击 / Esc 关闭 -->
+  <ImageLightbox
     v-if="previewImage"
-    class="image-preview-mask"
-    tabindex="0"
-    @click="previewImage = null"
-    @keydown="onPreviewKeydown"
-  >
-    <img :src="previewImage" class="image-preview-img" alt="图片预览" />
-  </div>
+    :src="previewImage"
+    alt="图片预览"
+    :show-open-in-viewer="true"
+    @close="previewImage = null"
+    @open-in-viewer="openPreviewInViewer"
+  />
 </template>
 
 <style scoped>

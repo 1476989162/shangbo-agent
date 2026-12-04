@@ -3,13 +3,123 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import DOMPurify from 'dompurify'
 import { useViewerStore, type WorkbenchTabKind } from '../stores/viewer'
 import { useChatStore } from '../stores/chat'
-import { renderMarkdown, highlighterReady, highlighterVersion } from '../lib/markdown'
+import { renderMarkdown, highlighterReady, highlighterVersion, resolveViewerRelPath } from '../lib/markdown'
 import { truncateGitDiff } from '../lib/diffTruncate'
 import { isDark } from '../lib/theme'
+import { clampScale, wheelScale } from '../lib/imageZoom'
+import ImageLightbox from './ImageLightbox.vue'
 import { t } from '../i18n'
 
 const viewer = useViewerStore()
 const chat = useChatStore()
+
+// ----------------------------------------------------
+// 图片预览缩放 + 全屏灯箱
+// ----------------------------------------------------
+const imageScale = ref(1)
+const imageFullscreen = ref(false)
+const imageDragging = ref(false)
+let imageDragStartX = 0
+let imageDragStartY = 0
+let imageScrollLeft = 0
+let imageScrollTop = 0
+const imageScrollEl = ref<HTMLElement | null>(null)
+
+function resetImageZoom(): void {
+  imageScale.value = 1
+}
+
+function zoomImageIn(): void {
+  imageScale.value = clampScale(imageScale.value * 1.25)
+}
+
+function zoomImageOut(): void {
+  imageScale.value = clampScale(imageScale.value / 1.25)
+}
+
+function onImageWheel(event: WheelEvent): void {
+  event.preventDefault()
+  imageScale.value = wheelScale(imageScale.value, event.deltaY)
+}
+
+function onImageMouseDown(event: MouseEvent): void {
+  if (imageScale.value <= 1) return
+  imageDragging.value = true
+  imageDragStartX = event.clientX
+  imageDragStartY = event.clientY
+  imageScrollLeft = imageScrollEl.value?.scrollLeft ?? 0
+  imageScrollTop = imageScrollEl.value?.scrollTop ?? 0
+}
+
+function onImageMouseMove(event: MouseEvent): void {
+  if (!imageDragging.value || !imageScrollEl.value) return
+  imageScrollEl.value.scrollLeft = imageScrollLeft - (event.clientX - imageDragStartX)
+  imageScrollEl.value.scrollTop = imageScrollTop - (event.clientY - imageDragStartY)
+}
+
+function endImageDrag(): void {
+  imageDragging.value = false
+}
+
+watch(
+  () => viewer.activeTab?.dataUrl,
+  () => {
+    imageScale.value = 1
+    imageFullscreen.value = false
+  }
+)
+
+/** 文档 / Markdown 预览里的内嵌图：点一下放大，不用复制路径。 */
+const previewSrc = ref<string | null>(null)
+
+function joinRelativeToFileDir(fileRel: string, imgSrc: string): string {
+  const dir = fileRel.includes('/') ? fileRel.slice(0, fileRel.lastIndexOf('/')) : ''
+  const base = dir ? `${dir}/${imgSrc}` : imgSrc
+  const parts: string[] = []
+  for (const seg of base.replace(/\\/g, '/').split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') {
+      if (parts.length > 0) parts.pop()
+      continue
+    }
+    parts.push(seg)
+  }
+  return parts.join('/')
+}
+
+function onPreviewHtmlClick(event: MouseEvent): void {
+  const imgEl = (event.target as HTMLElement | null)?.closest?.('img') as HTMLImageElement | null
+  if (!imgEl) return
+  const raw = imgEl.getAttribute('src') ?? ''
+  if (/^(https?:\/\/|data:|blob:|shangbo-image:\/\/)/i.test(raw)) {
+    previewSrc.value = imgEl.src
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  const convo = chat.activeConversationId
+  if (convo) {
+    let candidate = raw.trim()
+    if (/^file:\/\//i.test(candidate)) candidate = candidate.replace(/^file:\/\/\/?/i, '')
+    const currentRel = viewer.activeTab?.relPath ?? ''
+    // 先按“当前文件所在目录 + 图片相对路径”拼，再过工程边界校验
+    const joined = currentRel && !/^[A-Za-z]:\//.test(candidate) && !candidate.startsWith('/')
+      ? joinRelativeToFileDir(currentRel, candidate)
+      : candidate
+    const rel = resolveViewerRelPath(joined, chat.activeConversation?.workingDir ?? null)
+    if (rel) {
+      void viewer.openFile(convo, rel)
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+  }
+  if (imgEl.src) {
+    previewSrc.value = imgEl.src
+    event.preventDefault()
+    event.stopPropagation()
+  }
+}
 
 // ----------------------------------------------------
 // 工作空间浏览器 (workspace)
@@ -642,12 +752,43 @@ onMounted(() => {
           />
         </div>
 
-        <!-- 6. 图片预览 -->
+        <!-- 6. 图片预览：工具栏缩放 + 点击全屏灯箱 -->
         <div v-else-if="viewer.activeTab.kind === 'image'" class="image-pane">
-          <img
+          <div class="image-toolbar">
+            <span class="image-zoom-label">{{ Math.round(imageScale * 100) }}%</span>
+            <button class="btn btn-ghost tiny" title="放大" @click="zoomImageIn">＋</button>
+            <button class="btn btn-ghost tiny" title="缩小" @click="zoomImageOut">－</button>
+            <button class="btn btn-ghost tiny" title="重置" @click="resetImageZoom">重置</button>
+            <button class="btn btn-ghost tiny" title="全屏放大" @click="imageFullscreen = true">⛶ 全屏</button>
+          </div>
+          <div
+            ref="imageScrollEl"
+            class="image-scroll"
+            :class="{ dragging: imageDragging }"
+            @wheel.prevent="onImageWheel"
+            @mousemove="onImageMouseMove"
+            @mouseup="endImageDrag"
+            @mouseleave="endImageDrag"
+          >
+            <img
+              :src="viewer.activeTab.dataUrl"
+              class="viewer-image"
+              :class="{ zoomed: imageScale > 1 }"
+              :style="{ transform: `scale(${imageScale})` }"
+              :alt="viewer.activeTab.title"
+              title="点击全屏放大（滚轮可缩放）"
+              draggable="false"
+              @mousedown="onImageMouseDown"
+              @dblclick="imageFullscreen = true"
+              @click="imageFullscreen = true"
+            />
+          </div>
+          <ImageLightbox
+            v-if="imageFullscreen && viewer.activeTab.dataUrl"
             :src="viewer.activeTab.dataUrl"
-            class="viewer-image"
             :alt="viewer.activeTab.title"
+            :show-open-in-viewer="false"
+            @close="imageFullscreen = false"
           />
         </div>
 
@@ -663,8 +804,16 @@ onMounted(() => {
         <!-- 8. Word/表格等 HTML 预览（边车转出，先过 DOMPurify 再渲染） -->
         <div
           v-else-if="viewer.activeTab.kind === 'doc'"
-          class="viewer-doc"
+          class="viewer-doc doc-clickable"
           v-html="sanitizedDocHtml"
+          @click="onPreviewHtmlClick"
+        />
+        <ImageLightbox
+          v-if="previewSrc"
+          :src="previewSrc"
+          :alt="viewer.activeTab?.title ?? '图片预览'"
+          :show-open-in-viewer="false"
+          @close="previewSrc = null"
         />
 
         <!-- 9. 文件文本 / 代码 / Markdown 预览 -->
@@ -675,8 +824,9 @@ onMounted(() => {
 
           <div
             v-if="isMarkdown"
-            class="markdown viewer-doc"
+            class="markdown viewer-doc doc-clickable"
             v-html="renderedMarkdown"
+            @click="onPreviewHtmlClick"
           />
 
           <pre v-else class="viewer-pre mono"><code>{{ viewer.activeTab.text }}</code></pre>
@@ -1329,6 +1479,38 @@ onMounted(() => {
   max-width: 100%;
   border-radius: 8px;
   border: 1px solid var(--border);
+  cursor: zoom-in;
+  transform-origin: top left;
+  user-select: none;
+}
+.viewer-image.zoomed {
+  cursor: grab;
+  max-width: none;
+}
+.image-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.image-zoom-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 44px;
+}
+.image-scroll {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 4px;
+  border-radius: 8px;
+}
+.image-scroll.dragging {
+  cursor: grabbing;
+}
+.doc-clickable :deep(img) {
+  cursor: zoom-in;
 }
 .viewer-frame {
   width: 100%;

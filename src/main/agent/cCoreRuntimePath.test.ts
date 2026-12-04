@@ -1,7 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+/* 每个测试文件独占一个临时 userData 目录：
+   '/tmp/shangbo-test' 在 Windows 上会落到同一个真实目录，多个文件并发打开
+   同一个 SQLite 库会偶发 "disk I/O error"，这里改为进程内唯一目录。 */
+const TEST_USER_DATA = mkdtempSync(join(tmpdir(), 'shangbo-test-'))
+
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp/shangbo-test' }
+  app: { getPath: () => TEST_USER_DATA }
 }))
 vi.mock('../settings', () => ({
   getSetting: (_key: string, fallback: unknown) => fallback

@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentEvent, Message } from '../../shared/types'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+/* 每个测试文件独占一个临时 userData 目录：
+   '/tmp/shangbo-test' 在 Windows 上会落到同一个真实目录，多个文件并发打开
+   同一个 SQLite 库会偶发 "disk I/O error"，这里改为进程内唯一目录。 */
+const TEST_USER_DATA = mkdtempSync(join(tmpdir(), 'shangbo-test-'))
+
 
 /* abortAllRuns 全局急停：多会话正在跑 + 排队一次性清零 */
 
@@ -28,7 +37,7 @@ function makeUserMessage(conversationId: string, text: string): Message {
 }
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp/shangbo-test' },
+  app: { getPath: () => TEST_USER_DATA },
   protocol: { handle: () => {}, registerSchemesAsPrivileged: () => {} }
 }))
 

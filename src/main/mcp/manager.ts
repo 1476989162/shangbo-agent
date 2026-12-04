@@ -110,6 +110,15 @@ export const BUILTIN_MCP_SERVERS: McpServerConfig[] = [
     enabled: true
   },
   {
+    id: 'cua-driver',
+    name: 'Cua Driver（后台桌面操作）',
+    command: resolveCuaDriverCommand(),
+    args: ['mcp'],
+    // 默认关闭：它会读写真实桌面（点击、键入、剪贴板），必须由用户在设置页
+    // 明确打开。ENOENT 时管理器只记日志跳过，不会炸整轮。
+    enabled: false
+  },
+  {
     id: 'magpie-vision',
     name: 'Magpie 识图',
     command: '',
@@ -129,6 +138,36 @@ export const BUILTIN_MCP_SERVERS: McpServerConfig[] = [
 
 function slug(text: string): string {
   return text.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/__+/g, '_')
+}
+
+/**
+ * 定位 Cua Driver 可执行文件。
+ *
+ * 官方安装器把二进制放在固定位置，但**不保证**当前进程的 PATH 已刷新
+ * （安装器改的是用户级 PATH，已启动的进程读不到），所以优先按约定路径探测，
+ * 找不到再回落到 PATH 上的名字，让 spawn 用 ENOENT 快速失败而不是卡握手超时。
+ *
+ * 约定路径见 https://cua.ai/driver/install.ps1 的注释：
+ *   Windows: %LOCALAPPDATA%\Programs\Cua\cua-driver\bin\cua-driver.exe
+ *   macOS/Linux: ~/.local/bin/cua-driver
+ */
+export function resolveCuaDriverCommand(): string {
+  const candidates: string[] = []
+  if (process.platform === 'win32') {
+    const local = process.env.LOCALAPPDATA
+    if (local) candidates.push(path.join(local, 'Programs', 'Cua', 'cua-driver', 'bin', 'cua-driver.exe'))
+  } else {
+    const home = process.env.HOME
+    if (home) candidates.push(path.join(home, '.local', 'bin', 'cua-driver'))
+  }
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) return candidate
+    } catch {
+      // 探测失败当作不存在，继续回落
+    }
+  }
+  return 'cua-driver'
 }
 
 /**
