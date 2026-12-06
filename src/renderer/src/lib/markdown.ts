@@ -194,6 +194,39 @@ const md = new MarkdownIt({
   breaks: true
 })
 
+// file:/// 必须可点击，但有两道默认拦截：
+// 1) validateLink 把 file: 当危险协议，连显式 [名](file://...) 都拒绝成链——只放行 file://，仍拦 javascript:/vbscript:；
+// 2) 内置 linkify 只认 http(s)/ftp/mailto，裸 file:///F:/... 保持纯文本——注册 file: 协议兜底。
+try {
+  const defaultValidate = md.validateLink.bind(md)
+  md.validateLink = (url: string): boolean => {
+    if (/^file:\/\//i.test(url.trim())) return true
+    try {
+      return defaultValidate(url)
+    } catch {
+      return false
+    }
+  }
+} catch {
+  // 极端版本无 validateLink 时忽略
+}
+// file:// + 至少 1 个非空字符即成链（覆盖 file:///F:/a.png 与 file://host/share）。
+try {
+  const fileValidate = (text: string, pos: number): number | false => {
+    const tail = text.slice(pos)
+    const m = /^\/\/[^\s<>"']*/.exec(tail)
+    if (!m || m[0].length <= 2) return false
+    return m[0].length
+  }
+  ;(
+    md.linkify as unknown as {
+      add: (schema: string, def: unknown) => void
+    }
+  ).add('file:', { validate: fileValidate })
+} catch {
+  // linkify 已注册或版本不支持时忽略：显式 [text](file://...) 仍可走 link_open 打标
+}
+
 md.renderer.rules.fence = (tokens, index) => {
   const token = tokens[index]
   const requested = token.info.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
@@ -226,11 +259,17 @@ md.renderer.rules.link_open = (tokens, index, options, env, self) => {
   tokens[index].attrSet('target', '_blank')
   tokens[index].attrSet('rel', 'noopener noreferrer')
   // 右侧查看器：http(s) 与工程内文件链接加标记，前端点击委托统一进右侧。
+  // file:/// 显式打标为 file（linkify 注册后裸 file:// 也能成链）。
   const rawHref = tokens[index].attrGet('href') ?? ''
   const href = typeof rawHref === 'string' ? rawHref : String(rawHref)
   if (/^https?:\/\//i.test(href)) {
     tokens[index].attrSet('data-viewer', 'web')
-  } else if (/^[A-Za-z]:[\\/]/.test(href) || href.startsWith('/') || /^[^\s]+\.[A-Za-z0-9]{1,5}$/.test(href)) {
+  } else if (
+    /^file:\/\//i.test(href) ||
+    /^[A-Za-z]:[\\/]/.test(href) ||
+    href.startsWith('/') ||
+    /^[^\s]+\.[A-Za-z0-9]{1,5}$/.test(href)
+  ) {
     tokens[index].attrSet('data-viewer', 'file')
   }
   return renderToken
@@ -244,10 +283,67 @@ export function renderMarkdown(
 ): string {
   highlightEnabled = options.highlight
   highlightTheme = options.dark ? 'dark' : 'light'
-  const html = md.render(source)
+  const html = md.render(linkifyBareFileUrls(source))
   return DOMPurify.sanitize(html, {
-    ADD_ATTR: ['target', 'data-lang', 'data-viewer']
+    ADD_ATTR: ['target', 'data-lang', 'data-viewer'],
+    // 默认 ALLOWED_URI_REGEXP 不含 file:，不放行的话 file:/// 链接会被消毒成纯文本——这就是“根本点不开”的直接原因之一。
+    ALLOWED_URI_REGEXP:
+      /^(?:(?:(?:f|ht)tps?|file|mailto|tel|callto|sms|cid|xmpp|shangbo-image|data|blob):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i
   })
+}
+
+/**
+ * 裸 file:/// 文本兜底链化（不依赖 linkify-it 版本行为）：
+ * 把正文里孤立的 file://... 包成 [url](url)，显式 [text](file://...) 不重复包，
+ * 反引号/围栏代码块内的路径不动（避免改代码语义）。
+ */
+export function linkifyBareFileUrls(source: string): string {
+  const fenceRe = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/g
+  const parts = source.split(fenceRe)
+  for (let i = 0; i < parts.length; i += 1) {
+    // 奇数段是代码，原样保留
+    if (i % 2 === 1) continue
+    parts[i] = parts[i].replace(
+      /(?<![\]\(="'])(file:\/\/+[^\s<>"'）)]+)/gi,
+      (_m, url: string) => {
+        // 去掉末尾中文标点/英文标点（，。；、！？,. ;:!?），避免把句号吃进链接
+        const trail = /[，。；、！？,. ;:!?]+$/.exec(url)
+        let clean = url
+        let suffix = ''
+        if (trail) {
+          clean = url.slice(0, -trail[0].length)
+          suffix = trail[0]
+        }
+        return `[${clean}](${clean})${suffix}`
+      }
+    )
+  }
+  return parts.join('')
+}
+
+/**
+ * file:// URL 还原成本机绝对路径（供工程外文件走系统默认程序打开）：
+ * - file:///F:/a/b.png → F:/a/b.png
+ * - file://F:/a/b.png → F:/a/b.png
+ * - file:///F|/a/b.png（旧式 IE 盘符）→ F:/a/b.png
+ * - 非 Windows 盘符路径 / UNC 网络路径返回 null（主进程 app:openPath 本就拒绝 UNC，这里提前拦）。
+ */
+export function fileUrlToAbsolutePath(href: string): string | null {
+  if (!/^file:\/\//i.test(href.trim())) return null
+  let decoded = href.trim()
+  try {
+    decoded = decodeURIComponent(decoded)
+  } catch {
+    // 非法转义（如裸 %）用原文
+  }
+  let rest = decoded.replace(/^file:\/+/i, '')
+  // 旧式 file:///F|/path
+  rest = rest.replace(/^([A-Za-z])\|/, '$1:')
+  // file:///F:/... strip 后是 F:/...；file:/// + /F:/... 类变体统一去掉首个 /
+  if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1)
+  const normalized = rest.replace(/\\/g, '/')
+  if (/^[A-Za-z]:\//.test(normalized)) return normalized
+  return null
 }
 
 /**
@@ -260,9 +356,12 @@ export function resolveViewerRelPath(
   href: string,
   workingDir: string | null | undefined
 ): string | null {
-  let decoded = href
+  // file:///F:/... 先还原成 F:/... 再走下面的工程内换算
+  const absFromFile = fileUrlToAbsolutePath(href)
+  const input = absFromFile ?? href
+  let decoded = input
   try {
-    decoded = decodeURIComponent(href)
+    decoded = decodeURIComponent(input)
   } catch {
     // 非法转义序列（如裸 %）时用原文，不抛错
   }
@@ -285,12 +384,18 @@ export function resolveViewerRelPath(
 /**
  * Markdown 内容区统一点击委托：
  * - data-viewer=web：进右侧 iframe；
- * - data-viewer=file：按当前会话 workingDir 换算相对路径后进右侧；
+ * - data-viewer=file：工程内按 workingDir 换算后进右侧查看器；
+ *   工程外绝对路径（file:///F:/... 或 F:\...，workingDir 覆盖不到时）
+ *   回退走系统默认程序打开（主进程 app:openPath 自带可执行/UNC 拦截）。
  * 返回 true 表示已接管（调用方应 preventDefault）。
  */
 export function handleViewerLinkClick(
   event: MouseEvent,
-  open: { openWeb(url: string): void; openFile(conversationId: string, relPath: string): Promise<void> },
+  open: {
+    openWeb(url: string): void
+    openFile(conversationId: string, relPath: string): Promise<void> | void
+    openExternalPath?: (absPath: string) => void
+  },
   conversationId: string | null,
   workingDir?: string | null
 ): boolean {
@@ -309,6 +414,25 @@ export function handleViewerLinkClick(
     if (rel) {
       void open.openFile(conversationId, rel)
       return true
+    }
+    // 工程外回退：file:// 或裸盘符绝对路径，且调用方给了系统打开通道才接管
+    if (open.openExternalPath) {
+      const abs =
+        fileUrlToAbsolutePath(href) ??
+        (() => {
+          let decoded = href
+          try {
+            decoded = decodeURIComponent(href)
+          } catch {
+            // 用原文
+          }
+          const normalized = decoded.replace(/\\/g, '/')
+          return /^[A-Za-z]:\//.test(normalized) ? normalized : null
+        })()
+      if (abs) {
+        open.openExternalPath(abs)
+        return true
+      }
     }
   }
   return false

@@ -33,9 +33,10 @@ function installShangbo() {
     html: null,
     truncated: false
   }))
+  const openPath = vi.fn(async () => '')
   const g = globalThis as unknown as { window: Record<string, unknown> }
-  g.window.shangbo = { file: { read: fileRead } }
-  return { fileRead }
+  g.window.shangbo = { file: { read: fileRead }, app: { openPath } }
+  return { fileRead, openPath }
 }
 
 function setupStores(workingDir: string | null = 'G:\\proj\\demo') {
@@ -143,32 +144,44 @@ describe('MarkdownBlock 链接路由委托', () => {
     expect(openFileSpy).not.toHaveBeenCalled()
   })
 
-  it('工作区外 Windows 绝对路径不触发 openFile', async () => {
+  it('工作区外 Windows 绝对路径不进右侧、改走系统默认程序打开', async () => {
     const { openFileSpy } = setupStores('G:\\proj\\demo')
+    const { openPath } = installShangbo()
+    // installShangbo 在 setupStores 之后重装会保留 pinia stores，只替换 window.shangbo 通道
+    void openFileSpy
     const wrapper = mount(MarkdownBlock, { props: { source: '[evil](C:/Windows/system.ini)' } })
     mounted.push(wrapper)
     await nextTick()
 
     const anchor = wrapper.find('a[data-viewer="file"]')
     expect(anchor.exists()).toBe(true)
-    // 负向用例：组件不接管，浏览器默认行为会真导航。happy-dom 对 C: scheme
-    // 会抛 NotSupportedError 噪音，用官方 navigation 开关禁掉子页面导航，
-    // 只验证"组件侧不接管"这一契约（openFile 不被调用、未 preventDefault）。
-    const navSettings = (
-      window as unknown as {
-        happyDOM: { settings: { navigation: { disableChildPageNavigation: boolean } } }
-      }
-    ).happyDOM.settings.navigation
-    navSettings.disableChildPageNavigation = true
-    try {
-      const event = clickAnchor(wrapper, 'a[data-viewer="file"]')
-      await nextTick()
+    const event = clickAnchor(wrapper, 'a[data-viewer="file"]')
+    await nextTick()
 
-      expect(openFileSpy).not.toHaveBeenCalled()
-      expect(event.defaultPrevented).toBe(false)
-    } finally {
-      navSettings.disableChildPageNavigation = false
-    }
+    // 安全契约不变：绝不走 viewer.openFile（右侧仅限工程内）；新行为是接管并走系统打开
+    expect(openFileSpy).not.toHaveBeenCalled()
+    expect(openPath).toHaveBeenCalledWith('C:/Windows/system.ini')
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('裸 file:///F:/... 文本自动成链且点击走系统打开', async () => {
+    const { openFileSpy } = setupStores('G:\\proj\\demo')
+    const { openPath } = installShangbo()
+    void openFileSpy
+    const wrapper = mount(MarkdownBlock, {
+      props: { source: 'file:///F:/pics/render_05_neck_v2_iso.png' }
+    })
+    mounted.push(wrapper)
+    await nextTick()
+
+    const anchor = wrapper.find('a[data-viewer="file"]')
+    expect(anchor.exists()).toBe(true)
+    const event = clickAnchor(wrapper, 'a[data-viewer="file"]')
+    await nextTick()
+
+    expect(openFileSpy).not.toHaveBeenCalled()
+    expect(openPath).toHaveBeenCalledWith('F:/pics/render_05_neck_v2_iso.png')
+    expect(event.defaultPrevented).toBe(true)
   })
 })
 

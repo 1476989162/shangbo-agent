@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   ensureLanguageLoaded,
+  fileUrlToAbsolutePath,
   getLoadedHighlightLangs,
   handleViewerLinkClick,
   highlighterReady,
+  linkifyBareFileUrls,
   preloadHighlighter,
   resolveHighlightLang,
   resolveViewerRelPath
@@ -68,7 +70,7 @@ describe('handleViewerLinkClick 点击委托', () => {
     expect(open.openFile).toHaveBeenCalledWith('conv-1', 'src/a.ts')
   })
 
-  it('工程外绝对路径不接管、不打开', () => {
+  it('工程外绝对路径不接管、不打开（无外部通道时）', () => {
     open.openFile.mockClear()
     const handled = handleViewerLinkClick(
       fakeClick('G:\\other\\evil.ts', 'file'),
@@ -78,6 +80,19 @@ describe('handleViewerLinkClick 点击委托', () => {
     )
     expect(handled).toBe(false)
     expect(open.openFile).not.toHaveBeenCalled()
+  })
+
+  it('工程外 file:/// 有外部通道时走系统打开', () => {
+    const ext = { openWeb: vi.fn(), openFile: vi.fn(), openExternalPath: vi.fn() }
+    const handled = handleViewerLinkClick(
+      fakeClick('file:///F:/pics/render_05_neck_v2_iso.png', 'file'),
+      ext,
+      'conv-1',
+      'G:\\projects\\demo'
+    )
+    expect(handled).toBe(true)
+    expect(ext.openFile).not.toHaveBeenCalled()
+    expect(ext.openExternalPath).toHaveBeenCalledWith('F:/pics/render_05_neck_v2_iso.png')
   })
 
   it('未绑定目录时不接管文件链接', () => {
@@ -93,6 +108,35 @@ describe('handleViewerLinkClick 点击委托', () => {
       'G:\\projects\\demo'
     )
     expect(handled).toBe(false)
+  })
+})
+
+describe('file:// 可点击打开', () => {
+  it('fileUrlToAbsolutePath 还原 Windows 绝对路径', () => {
+    expect(fileUrlToAbsolutePath('file:///F:/pics/a.png')).toBe('F:/pics/a.png')
+    expect(fileUrlToAbsolutePath('file://F:/pics/a.png')).toBe('F:/pics/a.png')
+    expect(fileUrlToAbsolutePath('file:///F:/%E6%99%BA%E8%83%BD/a.png')).toBe('F:/智能/a.png')
+    expect(fileUrlToAbsolutePath('https://example.com/a.png')).toBeNull()
+  })
+
+  it('裸 file:/// 文本预处理包成显式链接（node 环境不依赖 DOM）', () => {
+    const out = linkifyBareFileUrls('看图 file:///F:/pics/render_05_neck_v2_iso.png。')
+    expect(out).toContain('[file:///F:/pics/render_05_neck_v2_iso.png](file:///F:/pics/render_05_neck_v2_iso.png)')
+    // 代码块内的路径不动
+    const code = linkifyBareFileUrls('`file:///F:/pics/a.png`')
+    expect(code).toBe('`file:///F:/pics/a.png`')
+    // 已是显式链接的不重复包
+    const explicit = linkifyBareFileUrls('[看图](file:///F:/pics/a.png)')
+    expect(explicit).toBe('[看图](file:///F:/pics/a.png)')
+  })
+
+  it('file:/// 工程内路径仍换算进右侧', () => {
+    expect(
+      resolveViewerRelPath(
+        'file:///G:/projects/demo/src/a.ts',
+        'G:\\projects\\demo'
+      )
+    ).toBe('src/a.ts')
   })
 })
 

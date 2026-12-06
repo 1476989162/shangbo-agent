@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
+  fileUrlToAbsolutePath,
   handleViewerLinkClick,
   highlighterReady,
   highlighterVersion,
@@ -107,6 +108,16 @@ const html = computed(() => {
   })
 })
 
+function openExternalSystem(absPath: string): void {
+  try {
+    void (window as unknown as { shangbo?: { app?: { openPath?: (p: string) => unknown } } }).shangbo?.app?.openPath?.(
+      absPath
+    )
+  } catch {
+    // 系统打开失败也不打断当前浏览
+  }
+}
+
 function onClick(event: MouseEvent): void {
   const imgTarget = (event.target as HTMLElement | null)?.closest?.('img') as HTMLImageElement | null
   if (imgTarget) {
@@ -122,11 +133,18 @@ function onClick(event: MouseEvent): void {
     // 用户点一下就能看大图，不用再复制路径去文件面板里翻。
     const convo = chat.activeConversationId
     if (convo) {
-      let candidate = raw.trim()
-      if (/^file:\/\//i.test(candidate)) candidate = candidate.replace(/^file:\/\/\/?/i, '')
+      const abs = fileUrlToAbsolutePath(raw.trim())
+      const candidate = abs ?? raw.trim().replace(/^file:\/\/\/?/i, '')
       const rel = resolveViewerRelPath(candidate, chat.activeConversation?.workingDir ?? null)
       if (rel) {
         void viewer.openFile(convo, rel)
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+      // 工程外绝对路径图（如 file:///F:/...）：走系统默认看图程序，点一下就能开
+      if (abs) {
+        openExternalSystem(abs)
         event.preventDefault()
         event.stopPropagation()
         return
@@ -142,7 +160,11 @@ function onClick(event: MouseEvent): void {
   }
   const handled = handleViewerLinkClick(
     event,
-    { openWeb: (url) => viewer.openWeb(url), openFile: (id, rel) => viewer.openFile(id, rel) },
+    {
+      openWeb: (url) => viewer.openWeb(url),
+      openFile: (id, rel) => viewer.openFile(id, rel),
+      openExternalPath: (abs) => openExternalSystem(abs)
+    },
     chat.activeConversationId,
     chat.activeConversation?.workingDir ?? null
   )
@@ -165,5 +187,10 @@ function onClick(event: MouseEvent): void {
 <style scoped>
 .markdown :deep(img) {
   cursor: zoom-in;
+}
+.markdown :deep(a[data-viewer]) {
+  cursor: pointer;
+  text-decoration: underline;
+  word-break: break-all;
 }
 </style>
