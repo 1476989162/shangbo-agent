@@ -183,6 +183,55 @@ describe('MarkdownBlock 链接路由委托', () => {
     expect(openPath).toHaveBeenCalledWith('F:/pics/render_05_neck_v2_iso.png')
     expect(event.defaultPrevented).toBe(true)
   })
+
+  it('截图原文回归：• 中文 file:/// 列表全部成链且可点', async () => {
+    // 用户截图里 Agent 输出的原文结构：• + 裸 file:///F:/中文路径，多扩展名混排
+    const { openFileSpy } = setupStores('G:\\proj\\demo')
+    const { openPath } = installShangbo()
+    void openFileSpy
+    const wrapper = mount(MarkdownBlock, {
+      props: {
+        source: [
+          '结论：6个V2新文件都在，原图没动，下面链接点开就能看：',
+          '',
+          '1. 最终写实爆炸图V2（推荐先看这张）：',
+          '',
+          '- file:///F:/智能机器人/V6机器人/装机指导/V7_全套工程图纸整理/raw_renders/raw_05_neck_exploded_3d_v2.png',
+          '',
+          '2. Forma CAD渲染V2：',
+          '',
+          '- 轴测：file:///F:/智能机器人/V6机器人/装机指导/V7_全套工程图纸整理/forma_models/render_05_neck_v2_iso.png',
+          '- 正视：file:///F:/智能机器人/V6机器人/装机指导/V7_全套工程图纸整理/forma_models/render_05_neck_v2_front.png',
+          '',
+          '3. Forma模型源文件+GLB：',
+          '',
+          '- file:///F:/智能机器人/V6机器人/装机指导/V7_全套工程图纸整理/forma_models/forma_05_neck_connection_v2.forma',
+          '- file:///F:/智能机器人/V6机器人/装机指导/V7_全套工程图纸整理/forma_models/forma_05_neck_connection_v2.glb',
+          '',
+          '4. 备用带水印版：',
+          '',
+          '- file:///F:/智能机器人/V6机器人/装机指导/V7_全套工程图纸整理/raw_renders/raw_05_neck_exploded_3d_v2_sensenova.png'
+        ].join('\n')
+      }
+    })
+    mounted.push(wrapper)
+    await nextTick()
+
+    // 6 个地址必须全部渲染成超链接（data-viewer=file），一个都不能是纯文本
+    const anchors = wrapper.findAll('a[data-viewer="file"]')
+    expect(anchors.length).toBe(6)
+    for (const a of anchors) {
+      expect((a.element as HTMLAnchorElement).href).toContain('file:///')
+    }
+    // 点第一个：不进右侧，直接走系统默认程序打开
+    const event = clickAnchor(wrapper, 'a[data-viewer="file"]')
+    await nextTick()
+    expect(openFileSpy).not.toHaveBeenCalled()
+    expect(openPath).toHaveBeenCalledWith(
+      'F:/智能机器人/V6机器人/装机指导/V7_全套工程图纸整理/raw_renders/raw_05_neck_exploded_3d_v2.png'
+    )
+    expect(event.defaultPrevented).toBe(true)
+  })
 })
 
 describe('MarkdownBlock 异步高亮补染', () => {

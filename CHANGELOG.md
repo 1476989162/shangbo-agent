@@ -19,6 +19,7 @@
 
 - `markdown.test.ts` 新增 `fileUrlToAbsolutePath`、`linkifyBareFileUrls`、工程内外换算与外部通道回退用例；`MarkdownBlock.test.ts` 更新工程外契约（不进 `openFile`、改走系统打开）并新增裸 `file:///` 端到端点击用例。
 - `npm test` 114 文件 864 用例全过；`npm run typecheck`（node + web）通过。
+- **本地打包已刷新**：`release/win-unpacked` 已用本版源码重打（含上面全部修复），双击启动即生效；已用 asar 解包验证新包内含 `linkifyBareFileUrls`。
 
 ## [0.9.14] - 2026-12-04
 
