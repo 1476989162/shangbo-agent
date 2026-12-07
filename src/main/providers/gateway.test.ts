@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProviderHttpError } from './sse'
-import { isMagpieProxyUrl, isReasoningModel, setFirstByteTimeoutForTesting, streamWithFallback } from './gateway'
+import {
+  isMagpieProxyUrl,
+  isReasoningModel,
+  magpieProtocolMismatchHint,
+  setFirstByteTimeoutForTesting,
+  streamWithFallback
+} from './gateway'
 import type { Provider } from '../../shared/types'
 import type { CompletionRequest, ProviderAdapter, StreamChunk } from './types'
 
@@ -573,5 +579,71 @@ describe('isMagpieProxyUrl（Magpie 云代理归一化）', () => {
     expect(isMagpieProxyUrl('http://127.0.0.1:11434/v1')).toBe(false)
     expect(isMagpieProxyUrl(undefined)).toBe(false)
     expect(isMagpieProxyUrl('')).toBe(false)
+  })
+})
+
+describe('magpieProtocolMismatchHint（Magpie 404 根因防护）', () => {
+  it('Magpie 地址配成 anthropic 时给出中文指引', () => {
+    const hint = magpieProtocolMismatchHint({
+      baseUrl: storeMocks.MAGPIE_BASE_URL,
+      kind: 'anthropic',
+      name: 'Magpie 网关'
+    })
+    expect(hint).toMatch(/OpenAI 兼容/)
+    expect(hint).toMatch(/\/v1\/messages/)
+  })
+
+  it('Magpie 地址的常见手写变体同样识别（避免漏判后仍打 404）', () => {
+    const variants = [
+      'http://LOCALHOST:34254/v1', // 大写成 LOCALHOST
+      'http://127.0.0.1:34254', // 少写 /v1
+      'http://127.0.0.1:34254/v1/chat/completions', // 误填完整资源地址
+      'http://127.0.0.1:34254/V1' // 大写 /V1
+    ]
+    for (const baseUrl of variants) {
+      expect(isMagpieProxyUrl(baseUrl)).toBe(true)
+      expect(magpieProtocolMismatchHint({ baseUrl, kind: 'anthropic', name: 'Magpie 网关' })).toMatch(
+        /OpenAI 兼容/
+      )
+    }
+  })
+
+  it('非 Magpie 端口/主机不误判为网关', () => {
+    for (const baseUrl of [
+      'http://127.0.0.1:34255/v1', // 端口不同
+      'https://127.0.0.1:34254/v1', // 协议不同
+      'https://api.anthropic.com',
+      ''
+    ]) {
+      expect(isMagpieProxyUrl(baseUrl)).toBe(false)
+      expect(magpieProtocolMismatchHint({ baseUrl, kind: 'anthropic', name: 'X' })).toBeNull()
+    }
+  })
+
+  it('Magpie 地址配成 openai-compatible 时不拦截', () => {
+    expect(
+      magpieProtocolMismatchHint({
+        baseUrl: storeMocks.MAGPIE_BASE_URL,
+        kind: 'openai-compatible',
+        name: 'Magpie 网关'
+      })
+    ).toBeNull()
+  })
+
+  it('显式选中错配的 Magpie 供应商：不发请求、直接报中文原因', async () => {
+    const bad: Provider = {
+      ...makeProvider('magpie', 'Magpie 网关'),
+      baseUrl: storeMocks.MAGPIE_BASE_URL,
+      kind: 'anthropic'
+    }
+    storeMocks.getProvider.mockImplementation((id) => (id === 'magpie' ? bad : null))
+    storeMocks.listProviders.mockReturnValue([{ ...bad, hasApiKey: true }])
+    storeMocks.getApiKey.mockReturnValue('key-magpie')
+
+    await expect(
+      drain(streamWithFallback(request, new AbortController().signal, 'magpie'))
+    ).rejects.toThrow(/OpenAI 兼容/)
+    // 拦截发生在发请求之前：适配器一次也不该被调用
+    expect(storeMocks.adapterFor).not.toHaveBeenCalled()
   })
 })

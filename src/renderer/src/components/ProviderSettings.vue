@@ -127,6 +127,17 @@ const selectedProvider = computed(() =>
 
 const isNew = computed(() => selectedId.value === '__new')
 
+/** Magpie 网关只实现 OpenAI 兼容协议：地址是 127.0.0.1/localhost:34254/v1 却选了别的协议，必 404。 */
+const magpieProtocolWarning = computed(() => {
+  const baseUrl = (editing.value?.baseUrl || '').replace(/\/+$/, '')
+  if (!baseUrl) return ''
+  const magpie = 'http://127.0.0.1:34254/v1'
+  const isMagpie = baseUrl === magpie || baseUrl === magpie.replace('127.0.0.1', 'localhost')
+  if (!isMagpie) return ''
+  if (editing.value?.kind === 'openai-compatible') return ''
+  return '该端点是 Magpie 网关，只提供 OpenAI 兼容路由（/chat/completions），没有 Anthropic /v1/messages：协议请选「OpenAI 兼容」，否则会报 subq: Route POST /v1/messages not found（HTTP 404）。'
+})
+
 function startEdit(p: Provider): void {
   feedback.value = null
   editing.value = {
@@ -484,6 +495,7 @@ async function fetchModels(): Promise<void> {
             <option value="anthropic">Anthropic 原生协议 (/v1/messages)</option>
           </select>
         </div>
+        <p v-if="magpieProtocolWarning" class="prov-field-tip prov-field-warn">{{ magpieProtocolWarning }}</p>
         <div class="prov-field-row">
           <span class="prov-field-label">端点</span>
           <input v-model="editing.baseUrl" class="input prov-input mono" placeholder="https://..." required />
@@ -602,6 +614,7 @@ async function fetchModels(): Promise<void> {
 .prov-field-label { width: 44px; flex-shrink: 0; font-size: 12.5px; color: var(--text-muted); }
 .prov-input { flex: 1; }
 .prov-field-tip { margin: 0; font-size: 11.5px; color: var(--text-muted); }
+.prov-field-warn { color: #b45309; }
 .prov-models-head { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
 .prov-models-tabs { display: flex; gap: 6px; }
 .prov-tab { padding: 5px 12px; font-size: 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-elevated); }

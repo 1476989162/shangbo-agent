@@ -187,9 +187,39 @@ function normalizeBaseUrl(baseUrl: string | undefined): string {
 }
 
 export function isMagpieProxyUrl(baseUrl: string | undefined): boolean {
-  const normalized = normalizeBaseUrl(baseUrl)
-  const magpie = normalizeBaseUrl(MAGPIE_BASE_URL)
-  return normalized === magpie || normalized === magpie.replace('127.0.0.1', 'localhost')
+  const normalized = normalizeBaseUrl(baseUrl).toLowerCase()
+  const magpie = normalizeBaseUrl(MAGPIE_BASE_URL).toLowerCase()
+  if (!normalized) return false
+  if (normalized === magpie || normalized === magpie.replace('127.0.0.1', 'localhost')) return true
+  // 常见手写变体同样落到同一个网关，必须一并识别，否则错配拦截会漏判：
+  // ① 少写/漏写 `/v1`（http://127.0.0.1:34254）；② 直接填了完整资源地址（…/v1/chat/completions）。
+  // 判定依据是「协议 + 主机 + 端口」与 Magpie 一致（34254 是 Magpie 本机网关固定端口）。
+  try {
+    const want = new URL(magpie)
+    const got = new URL(normalized)
+    if (got.protocol !== want.protocol) return false
+    if (got.port !== want.port) return false
+    const hosts = new Set([want.hostname, want.hostname.replace('127.0.0.1', 'localhost')])
+    return hosts.has(got.hostname)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Magpie 网关协议错配提示（404 `/v1/messages not found` 的根因）：
+ * Magpie 本机网关只实现 OpenAI 兼容协议（/chat/completions、/models），
+ * 根本没有 Anthropic `/v1/messages` 与 Responses `/responses` 路由。
+ * 一旦该地址的供应商被配成 anthropic / openai-responses，
+ * anthropic 适配器就会去 POST /v1/messages，网关直接回
+ * `subq: Route POST /v1/messages not found (HTTP 404)`。
+ * 返回非空字符串即错配，调用方应直接报错、不发请求。
+ */
+export function magpieProtocolMismatchHint(provider: Pick<Provider, 'baseUrl' | 'kind' | 'name'>): string | null {
+  if (!isMagpieProxyUrl(provider.baseUrl)) return null
+  if (provider.kind === 'openai-compatible') return null
+  const want = provider.kind === 'anthropic' ? '/v1/messages' : '/responses'
+  return `供应商「${provider.name}」指向 Magpie 网关（${provider.baseUrl}），但协议配成了 ${provider.kind}：Magpie 只提供 OpenAI 兼容路由（/chat/completions），没有 ${want}，请求会直接 404（subq: Route POST ${want} not found）。请到「设置 → 模型供应商」把该供应商的协议改回「OpenAI 兼容」。`
 }
 
 /**
@@ -267,6 +297,16 @@ export async function* streamWithFallback(
     const effectiveRequest =
       effectiveModel === request.model ? request : { ...request, model: effectiveModel }
 
+    // Magpie 协议错配提前拦截：配错协议时不发请求，直接给出可操作的中文指引，
+    // 避免用户只看到网关透出的 `subq: Route POST /v1/messages not found` 而不知所措。
+    const mismatchHint = magpieProtocolMismatchHint(provider)
+    if (mismatchHint) {
+      failures.push(`${provider.name}：${mismatchHint}`)
+      lastFailureReason = mismatchHint
+      log.warn(`[gateway] ${mismatchHint}`)
+      if (explicitlySelected) throw new Error(withChain(mismatchHint))
+      continue
+    }
     let attempt = 0
     // 抢占后重新入队时保持原入队时刻，避免后台任务被后来者无限插队。
     const enqueueAt = Date.now()
@@ -375,11 +415,23 @@ export async function* streamWithFallback(
         })
 
         // 超时触发的是底层的 AbortError，报错文案换成对用户有意义的描述
-        const message = firstByteTimedOut
+        let message = firstByteTimedOut
           ? `${firstByteTimeout / 1000} 秒内未返回任何数据（首字节超时）`
           : error instanceof Error
             ? error.message
             : String(error)
+        // Magpie 网关透出的原生 404（`subq: Route POST /v1/messages not found`）对用户不可读：
+        // 本质是协议配错——Magpie 没有 Anthropic / Responses 路由。在此补一句中文指引。
+        if (
+          !firstByteTimedOut &&
+          error instanceof ProviderHttpError &&
+          error.status === 404 &&
+          /Route POST \/v1\/messages not found/i.test(message) &&
+          isMagpieProxy
+        ) {
+          message +=
+            '（Magpie 网关只提供 OpenAI 兼容路由，没有 Anthropic /v1/messages：请到「设置 → 模型供应商」把该供应商的协议改回「OpenAI 兼容」）'
+        }
         lastFailureReason = message
         failures.push(`${provider.name}（第 ${attempt} 次尝试）：${message}`)
 
@@ -437,6 +489,8 @@ function isRateLimitError(error: unknown): boolean {
 
 /** 供「测试连接」使用：只验证凭据与网络，不产生对话内容。 */
 export async function probeProvider(provider: Provider): Promise<{ latencyMs: number; models: number }> {
+  const mismatchHint = magpieProtocolMismatchHint(provider)
+  if (mismatchHint) throw new Error(mismatchHint)
   const apiKey = getApiKey(provider.id)
   if (!apiKey) throw new Error('尚未配置 API Key')
 
