@@ -25,6 +25,7 @@ onMounted(async () => {
   window.shangbo.update.onEvent((state: UpdateState) => {
     updateAvailable.value = state.status === 'available' || state.status === 'downloading' || state.status === 'ready'
   })
+  void store.refreshActiveSessions()
 })
 onBeforeUnmount(() => {
   window.shangbo.update.offEvent()
@@ -73,6 +74,10 @@ function handleCreateInProject(dir: string | null): void {
 function openTab(tab: string): void {
   userMenuOpen.value = false
   emit('openSettings', tab)
+}
+
+function pendingApprovalsOf(conversationId: string): number {
+  return store.activeSessions.find((s) => s.conversationId === conversationId)?.pendingApprovals ?? 0
 }
 </script>
 
@@ -217,6 +222,31 @@ function openTab(tab: string): void {
       </div>
     </div>
 
+    <!-- 多会话并发态势条：有后台 Agent 在跑或等审批时置顶显示，一键直达 -->
+    <section v-if="store.activeSessions.length > 0" class="active-sessions-strip">
+      <div class="active-strip-head">
+        <span>活跃会话</span>
+        <span class="active-strip-count">{{ store.activeSessions.length }}</span>
+      </div>
+      <button
+        v-for="item in store.activeSessions"
+        :key="item.conversationId"
+        class="active-session-pill"
+        :class="[`st-${item.status}`, { current: item.conversationId === store.activeConversationId }]"
+        :title="`${item.title}${item.model ? ' · ' + item.model : ''}`"
+        @click="store.openConversation(item.conversationId)"
+      >
+        <span class="active-dot" />
+        <span class="active-title">{{ item.title }}</span>
+        <span v-if="item.pendingApprovals > 0" class="active-badge approval">
+          待审批 {{ item.pendingApprovals }}
+        </span>
+        <span v-else-if="item.model" class="active-badge model">
+          {{ item.model }}
+        </span>
+      </button>
+    </section>
+
     <!-- 按工程项目分组的会话树 -->
     <nav class="project-tree">
       <p v-if="filteredGroups.length === 0" class="empty-hint subtle">
@@ -269,9 +299,18 @@ function openTab(tab: string): void {
 
             <span class="tree-title" :title="conv.title">{{ conv.title }}</span>
 
+            <!-- 后台待审批标记：高优提醒 -->
+            <span
+              v-if="pendingApprovalsOf(conv.id) > 0"
+              class="approval-dot"
+              :title="`有 ${pendingApprovalsOf(conv.id)} 项操作等待审批`"
+            >
+              {{ pendingApprovalsOf(conv.id) }}
+            </span>
+
             <!-- 后台会话的运行标记：不切过去也能看出它在跑 / 排着队 -->
             <span
-              v-if="store.isConversationRunning(conv.id)"
+              v-else-if="store.isConversationRunning(conv.id)"
               class="run-indicator"
               :class="{ queued: store.queuedCountOf(conv.id) > 0 }"
               :title="
@@ -1093,6 +1132,118 @@ function openTab(tab: string): void {
   transform: rotate(180deg);
 }
 
+
+/* 多会话并发态势条（T3 控制面） */
+.active-sessions-strip {
+  margin: 0 10px 8px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--bg-elevated, rgba(0, 0, 0, 0.03));
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.active-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-subtle, #6b7280);
+  padding: 0 2px 2px;
+}
+
+.active-strip-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+  font-size: 10px;
+}
+
+.active-session-pill {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary, inherit);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.active-session-pill:hover,
+.active-session-pill.current {
+  background: var(--bg-hover, rgba(0, 0, 0, 0.05));
+  border-color: var(--border-subtle, rgba(0, 0, 0, 0.08));
+}
+
+.active-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #10b981;
+}
+
+.active-session-pill.st-waiting_approval .active-dot {
+  background: #f59e0b;
+}
+
+.active-session-pill.st-queued .active-dot {
+  background: #3b82f6;
+}
+
+.active-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.active-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.active-badge.approval {
+  background: rgba(245, 158, 11, 0.18);
+  color: #b45309;
+  font-weight: 600;
+}
+
+.active-badge.model {
+  background: var(--bg-subtle, rgba(0, 0, 0, 0.05));
+  color: var(--text-subtle, #6b7280);
+  max-width: 76px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.approval-dot {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
 
 /* P2 动效统一：侧栏交互全走弹簧曲线 */
 .nav-btn,.mode-btn,.new-btn,.action-link,.tree-item,.group-add-btn,.delete-btn,.btn-add-project,.sidebar-footer,.popup-item{transition-timing-function:var(--ease-spring,cubic-bezier(0.16,1,0.3,1)) !important;}

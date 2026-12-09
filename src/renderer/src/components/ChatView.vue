@@ -10,6 +10,7 @@ import MessageItem from './MessageItem.vue'
 import ApprovalPanel from './ApprovalPanel.vue'
 import ComposerPanel from './ComposerPanel.vue'
 import ChatStatusPanel from './ChatStatusPanel.vue'
+import GitDiffDrawer from './GitDiffDrawer.vue'
 import logoImg from '../assets/logo.png'
 
 interface ComposerPanelExpose {
@@ -33,6 +34,38 @@ const pinnedToBottom = ref(true)
 const followBottom = ref(false)
 let columnObserver: ResizeObserver | null = null
 let touchStartY = 0
+
+/** 工作区 Git Diff / 回滚抽屉开关 */
+const diffDrawerOpen = ref(false)
+
+/** 当前会话可选的供应商::模型下拉项（支持本地 CLI 与云端模型按会话独立绑定） */
+const sessionModelOptions = computed(() =>
+  store.usableProviders.flatMap((p) =>
+    p.models.map((m) => ({
+      value: `${p.id}::${m}`,
+      label: p.kind === 'local-cli' ? `CLI · ${m}` : `${p.name} · ${m}`
+    }))
+  )
+)
+
+const currentSessionModelValue = computed(() => {
+  const conv = store.activeConversation
+  if (conv?.providerId && conv?.model) return `${conv.providerId}::${conv.model}`
+  return ''
+})
+
+async function onSessionModelChange(event: Event): Promise<void> {
+  const conv = store.activeConversation
+  if (!conv) return
+  const raw = (event.target as HTMLSelectElement).value
+  if (!raw) {
+    await store.setConversationModel(conv.id, null, null)
+    return
+  }
+  const sep = raw.indexOf('::')
+  if (sep <= 0) return
+  await store.setConversationModel(conv.id, raw.slice(0, sep), raw.slice(sep + 2))
+}
 
 /** 导出结果的一行临时提示，几秒后自动消失。 */
 const exportHint = ref<string | null>(null)
@@ -355,6 +388,33 @@ const capabilities = [
           <span class="header-autonomy">{{ autonomyLabel }}</span>
         </span>
 
+        <select
+          v-if="store.activeConversation && sessionModelOptions.length > 0"
+          class="session-model-select"
+          :value="currentSessionModelValue"
+          title="为当前会话独立绑定模型或本机 CLI（多会话并行互不干扰）"
+          @change="onSessionModelChange"
+        >
+          <option value="">跟随全局模型</option>
+          <option v-for="opt in sessionModelOptions" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </option>
+        </select>
+
+        <button
+          v-if="store.activeConversation?.workingDir"
+          class="btn btn-ghost tiny"
+          title="查看当前工作区 Git Diff 并支持带备份安全回滚"
+          @click="diffDrawerOpen = true"
+        >
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+            <path d="M5 3v10M11 3v6m0 0a2 2 0 100 4 2 2 0 000-4zM5 3a2 2 0 100-4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+            <circle cx="5" cy="4" r="1.5" stroke="currentColor" stroke-width="1.2" />
+            <circle cx="5" cy="12" r="1.5" stroke="currentColor" stroke-width="1.2" />
+          </svg>
+          变更 / 回滚
+        </button>
+
         <span v-if="exportHint" class="export-hint subtle">{{ exportHint }}</span>
 
         <button
@@ -548,6 +608,11 @@ const capabilities = [
         </p>
       </div>
     </div>
+    <GitDiffDrawer
+      :open="diffDrawerOpen"
+      :working-dir="store.activeConversation?.workingDir ?? null"
+      @close="diffDrawerOpen = false"
+    />
   </main>
 </template>
 
@@ -1038,6 +1103,18 @@ const capabilities = [
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--text-muted);
+}
+
+.session-model-select {
+  max-width: 168px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  background: var(--bg-elevated, transparent);
+  color: var(--text-primary, inherit);
+  font-size: 11.5px;
+  cursor: pointer;
 }
 
 @media (max-width: 900px) {

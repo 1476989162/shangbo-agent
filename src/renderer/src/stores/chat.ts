@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { shouldAutoApproveApproval } from '../components/approvalPresentation'
 import { mergeLiveBlocks, shouldAdoptStreamingLeaf } from '../lib/runtimeSnapshot'
 import type {
+  ActiveSessionSummary,
   AgentMode,
   AgentEvent,
   AutonomyLevel,
@@ -104,6 +105,38 @@ export const useChatStore = defineStore('chat', () => {
   // 早期用单个 activeRunId，导致切到别的会话就看不到「正在运行」，
   // 而且任何一个会话在跑都会锁死全局输入框。
   const runsByConversation = ref<Record<string, ConversationRun>>({})
+  /** 全局活跃会话态势板（运行中 / 等待审批 / 排队中），由主进程真源聚合。 */
+  const activeSessions = ref<ActiveSessionSummary[]>([])
+
+  async function refreshActiveSessions(): Promise<void> {
+    try {
+      const fn = window.shangbo?.chat?.activeSessions
+      if (typeof fn === 'function') {
+        activeSessions.value = await fn()
+      }
+    } catch {
+      // 忽略单测或旧预加载环境中未注入该方法的场景
+    }
+  }
+
+  async function setConversationModel(
+    conversationId: string,
+    providerId: string | null,
+    model: string | null
+  ): Promise<void> {
+    const fn = window.shangbo?.conversation?.setModel
+    if (typeof fn !== 'function') return
+    const updated = await fn(conversationId, providerId, model)
+    if (updated) {
+      const idx = conversations.value.findIndex((c) => c.id === conversationId)
+      if (idx >= 0) conversations.value[idx] = updated
+      if (conversationId === activeConversationId.value && providerId && model) {
+        selectedProviderId.value = providerId
+        selectedModel.value = model
+      }
+    }
+    void refreshActiveSessions()
+  }
   const approval = ref<ApprovalRequest | null>(null)
   const lastError = ref<string | null>(null)
   const switchNotice = ref<SwitchNotice | null>(null)
@@ -510,6 +543,18 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function handleEvent(event: AgentEvent): void {
+    // 这些事件会改变「运行 / 排队 / 等审批」的会话集合，需要刷新全局态势板。
+    // 注意事件名以 AgentEvent 联合类型为准：等待审批是 approval_required，
+    // 审批结束后工具落地为 tool_result（不存在 approval_request / approval_resolved）。
+    if (
+      event.type === 'run_start' ||
+      event.type === 'run_queued' ||
+      event.type === 'run_end' ||
+      event.type === 'approval_required' ||
+      event.type === 'tool_result'
+    ) {
+      void refreshActiveSessions()
+    }
     // 事件流是全局广播的。关键点：不再因为「不是当前会话」就丢弃事件——
     // 运行态必须按会话记下，否则切走再切回来就看不出它还在跑（问题 1 的根因）。
     const isCurrent = !('conversationId' in event) || event.conversationId === activeConversationId.value
@@ -1319,6 +1364,9 @@ export const useChatStore = defineStore('chat', () => {
     steerQueued,
     regenerate,
     switchBranch,
+    activeSessions,
+    refreshActiveSessions,
+    setConversationModel,
     setWorkingDir,
     setWorktreeEnabled,
     exportConversation,

@@ -44,6 +44,8 @@ interface MockHandles {
   conversationSetLeaf: ReturnType<typeof vi.fn>
   chatOnEvent: ReturnType<typeof vi.fn>
   chatOffEvent: ReturnType<typeof vi.fn>
+  conversationSetModel: ReturnType<typeof vi.fn>
+  chatActiveSessions: ReturnType<typeof vi.fn>
 }
 
 function installMock(options?: {
@@ -51,12 +53,20 @@ function installMock(options?: {
   conversations?: Conversation[]
   messages?: Message[]
   activeLeafId?: string | null
+  activeSessions?: import('@shared/types').ActiveSessionSummary[]
 }): MockHandles {
   let captured: EventHandler | null = null
   const chatOnEvent = vi.fn((handler: EventHandler) => {
     captured = handler
   })
   const chatOffEvent = vi.fn()
+  const activeSessionsFixture = options?.activeSessions ?? []
+  const chatActiveSessions = vi.fn(async () => activeSessionsFixture)
+  const conversationSetModel = vi.fn(async (id: string, providerId: string | null, model: string | null) => ({
+    ...(conversations.find((c) => c.id === id) ?? makeConversation(id)),
+    providerId,
+    model
+  }))
   const chatApprove = vi.fn(async () => true)
   const conversationSetLeaf = vi.fn(async () => true)
   const settings = options?.settings ?? {}
@@ -74,6 +84,7 @@ function installMock(options?: {
       setLeaf: conversationSetLeaf,
       setWorkingDir: vi.fn(),
       setMode: vi.fn(),
+      setModel: conversationSetModel,
       export: vi.fn()
     },
     chat: {
@@ -94,6 +105,7 @@ function installMock(options?: {
         liveBlocks: [],
         approvals: []
       })),
+      activeSessions: chatActiveSessions,
       onEvent: chatOnEvent,
       offEvent: chatOffEvent
     },
@@ -137,7 +149,9 @@ function installMock(options?: {
     chatApprove,
     conversationSetLeaf,
     chatOnEvent,
-    chatOffEvent
+    chatOffEvent,
+    conversationSetModel,
+    chatActiveSessions
   }
 }
 
@@ -397,5 +411,38 @@ describe('左侧项目树手风琴', () => {
     await store.createConversation({ workingDir: 'G:\\proj-a' })
     expect(store.expandedProjectKey).toBe('g:\\proj-a')
     expect(store.isProjectExpanded('__general__')).toBe(false)
+  })
+})
+
+describe('T3 控制面：按会话模型绑定与活跃会话态势', () => {
+  it('refreshActiveSessions 读取主进程快照', async () => {
+    const activeSessions = [
+      {
+        conversationId: 'c1',
+        title: '后台任务',
+        workingDir: null,
+        providerId: null,
+        model: null,
+        runId: 'r1',
+        queued: 0,
+        pendingApprovals: 2,
+        status: 'waiting_approval' as const
+      }
+    ]
+    installMock({ activeSessions })
+    const store = useChatStore()
+    await store.refreshActiveSessions()
+    expect(store.activeSessions).toEqual(activeSessions)
+  })
+
+  it('setConversationModel 落库并同步当前选中项', async () => {
+    const handles = installMock()
+    const store = useChatStore()
+    await store.bootstrap()
+    await store.openConversation('c1')
+    await store.setConversationModel('c1', 'p1', 'claude')
+    expect(handles.conversationSetModel).toHaveBeenCalledWith('c1', 'p1', 'claude')
+    expect(store.activeConversation?.providerId).toBe('p1')
+    expect(store.activeConversation?.model).toBe('claude')
   })
 })
