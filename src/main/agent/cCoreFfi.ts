@@ -53,8 +53,11 @@ function resolveSharedLibPath(): string | null {
 }
 
 function readCString(buf: Buffer): string {
+  // 先定位 C 写入的结束符再截断：若 C 端根本没写这块缓冲区（如 tierIdx=0 提前返回），
+  // 按整块长度解码会读到未初始化内存，宁可返回空串也不要吐出脏数据。
   const zero = buf.indexOf(0)
-  return buf.toString('utf8', 0, zero === -1 ? buf.length : zero)
+  if (zero === -1) return ''
+  return buf.toString('utf8', 0, zero)
 }
 
 function autonomyToCode(autonomy: AutonomyLevel): number {
@@ -127,9 +130,12 @@ export function getCCoreNativeFfi(): CCoreNativeFfi | null {
       rcap: number
     ) => number
 
-    // Reusable scratch buffers (single-threaded JS main event loop -> zero per-call allocation)
-    const reasonBuf = Buffer.allocUnsafe(2560)
-    const catBuf = Buffer.allocUnsafe(64)
+    // 每次调用独占一块缓冲区。原实现复用模块级 reasonBuf/catBuf，理由是
+    // 「JS 主线程单线程」，但 cCoreBridge 暴露的 5 个 API 都是 async，多个调用
+    // 会交错进出 C 函数，共享缓冲区一旦被另一路覆写就会读到别人的结果；
+    // 且 allocUnsafe 不保证清零，C 端未写满时还会把脏字节当字符串读出来。
+    // 一次小分配的开销可忽略，正确性优先。
+    const scratch = () => ({ reason: Buffer.alloc(2560), cat: Buffer.alloc(64) })
     const autoBuf = new Int32Array(1)
     let lastUserDataDir = ''
 
@@ -145,6 +151,7 @@ export function getCCoreNativeFfi(): CCoreNativeFfi | null {
       libPath,
       setUserDataDir: syncUserDataDir,
       auditHardLines(command: string): SafetyVerdict | null {
+        const { reason: reasonBuf, cat: catBuf } = scratch()
         const tierIdx = fnAudit(command, reasonBuf, reasonBuf.length, catBuf, catBuf.length)
         if (tierIdx === 0) return null
         return {
@@ -156,6 +163,7 @@ export function getCCoreNativeFfi(): CCoreNativeFfi | null {
       },
       classifyToolCall(tool, path, command, autonomy, workspace, userDataDir): SafetyVerdict {
         syncUserDataDir(userDataDir)
+        const { reason: reasonBuf, cat: catBuf } = scratch()
         const tierIdx = fnClassify(
           tool,
           path,
@@ -180,6 +188,7 @@ export function getCCoreNativeFfi(): CCoreNativeFfi | null {
         return fnIsSafe(command, workspace) !== 0
       },
       scanInjectionRules(text: string): InjectionFinding {
+        const { reason: reasonBuf } = scratch()
         const levelIdx = fnScanInj(text, reasonBuf, reasonBuf.length)
         return {
           level: INJ_LEVELS[levelIdx] ?? 'none',
@@ -192,6 +201,7 @@ export function getCCoreNativeFfi(): CCoreNativeFfi | null {
         const sigs = recent.map((r) => r.sig)
         const errs = new Int32Array(recent.length)
         for (let i = 0; i < recent.length; i++) errs[i] = recent[i].isError ? 1 : 0
+        const { reason: reasonBuf } = scratch()
         const hit = fnDetectStuck(sigs, errs, recent.length, limit, reasonBuf, reasonBuf.length)
         if (!hit) return null
         const msg = readCString(reasonBuf)
