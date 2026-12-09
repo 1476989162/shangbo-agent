@@ -8,6 +8,7 @@ export const IPC = {
   conversationSetLeaf: 'conversation:setLeaf',
   conversationSetWorkingDir: 'conversation:setWorkingDir',
   conversationSetMode: 'conversation:setMode',
+  conversationSetModel: 'conversation:setModel',
   conversationExport: 'conversation:export',
 
   chatSend: 'chat:send',
@@ -21,6 +22,8 @@ export const IPC = {
   chatCancelQueued: 'chat:cancelQueued',
   /** 某会话的实时运行态快照（切回会话时重建运行态用）。 */
   chatRuntimeState: 'chat:runtimeState',
+  /** 全局多会话并发态势板（正在运行 / 等待审批 / 排队中）。 */
+  chatActiveSessions: 'chat:activeSessions',
 
   agentEvent: 'agent:event',
 
@@ -42,6 +45,8 @@ export const IPC = {
   appGitBranch: 'git:branch',
   appGitDiff: 'git:diff',
   appGitStatus: 'git:status',
+  appGitDiffSummary: 'git:diffSummary',
+  appGitRollback: 'git:rollback',
   appWindowTheme: 'app:windowTheme',
   windowHide: 'window:hide',
   windowQuit: 'window:quit',

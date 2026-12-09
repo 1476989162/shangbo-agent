@@ -17,6 +17,7 @@ import { launchChromeForDebugging, probeChromeDebugging, probeChromeDetails } fr
 import { probeComputerStatus } from '../computer/diagnostics'
 import { agentRuntime } from '../agent/runtime'
 import { cCoreBridge } from '../agent/cCoreBridge'
+import { getWorkspaceDiff, rollbackWorkspaceFiles } from '../git/diffRollback'
 import {
   adapterForKind,
   deleteProvider,
@@ -230,6 +231,17 @@ export function registerIpcHandlers(): void {
     return repo.getConversation(id)
   })
 
+  ipcMain.handle(
+    IPC.conversationSetModel,
+    (_event, conversationId: unknown, providerIdRaw: unknown, modelRaw: unknown) => {
+      const id = NonEmptyStrSchema.parse(conversationId)
+      const providerId = z.string().min(1).max(200).nullable().parse(providerIdRaw)
+      const model = z.string().min(1).max(200).nullable().parse(modelRaw)
+      repo.updateConversation(id, { providerId, model })
+      return repo.getConversation(id)
+    }
+  )
+
   ipcMain.handle(IPC.conversationExport, (_event, conversationIdRaw: unknown) =>
     exportConversation(IdSchema.parse(conversationIdRaw))
   )
@@ -288,6 +300,9 @@ export function registerIpcHandlers(): void {
     const id = NonEmptyStrSchema.parse(conversationId)
     return agentRuntime.conversationRuntimeState(id)
   })
+
+  // 全局多会话并发态势板快照（运行中 / 等待审批 / 排队中）
+  ipcMain.handle(IPC.chatActiveSessions, () => agentRuntime.listActiveSessions())
 
   ipcMain.handle(IPC.chatRegenerate, (_event, assistantMessageIdRaw: unknown) =>
     agentRuntime.regenerate(IdSchema.parse(assistantMessageIdRaw), agentRuntime.withBus(() => undefined))
@@ -527,6 +542,32 @@ export function registerIpcHandlers(): void {
     } catch {
       return ''
     }
+  })
+
+  ipcMain.handle(IPC.appGitDiffSummary, async (_event, dir: unknown, maxPatchBytes: unknown) => {
+    const parsedDir = z.string().nullable().safeParse(dir)
+    const parsedBytes = z.number().int().min(1024).max(1024 * 1024).optional().safeParse(maxPatchBytes)
+    if (!parsedDir.success || !parsedDir.data) {
+      return { isGitRepo: false, branch: '', clean: true, files: [], patch: '', truncated: false }
+    }
+    return getWorkspaceDiff(parsedDir.data, {
+      maxPatchBytes: parsedBytes.success ? parsedBytes.data : undefined
+    })
+  })
+
+  ipcMain.handle(IPC.appGitRollback, async (_event, dir: unknown, optsRaw: unknown) => {
+    const parsedDir = z.string().nullable().safeParse(dir)
+    if (!parsedDir.success || !parsedDir.data) {
+      return { ok: false, restoredFiles: [], removedUntracked: [], backupRef: null, error: '未绑定工作区目录' }
+    }
+    const opts = z
+      .object({
+        files: z.array(z.string().min(1).max(1000)).max(200).optional(),
+        includeUntracked: z.boolean().optional()
+      })
+      .optional()
+      .parse(optsRaw)
+    return rollbackWorkspaceFiles(parsedDir.data, opts ?? {})
   })
 
   ipcMain.handle(IPC.browserChromeStatus, async () => ({

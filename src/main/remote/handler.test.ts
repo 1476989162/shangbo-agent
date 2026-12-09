@@ -365,4 +365,36 @@ describe('read-only 策略与远程审批收紧 (Ticket 2)', () => {
       rt.listPendingApprovals = original
     }
   })
+
+  it('T3 控制面远程扩展：listActiveRuns / setConversationModel / rollbackFiles 策略拦截', async () => {
+    const created = await handleRemoteRequest(req('createConversation', { title: '多会话测试' }))
+    expect(created.ok).toBe(true)
+    const convId = (created.data as { id: string }).id
+
+    const activeRes = await handleRemoteRequest(req('listActiveRuns', {}))
+    expect(activeRes.ok).toBe(true)
+    expect(Array.isArray(activeRes.data)).toBe(true)
+
+    // read-only 拒绝切换会话模型和回滚
+    const roModel = await handleRemoteRequest(
+      req('setConversationModel', { conversationId: convId, providerId: 'local-cli', model: 'claude' }),
+      { approvalPolicy: 'read-only' }
+    )
+    expect(roModel.ok).toBe(false)
+
+    // allow-all 允许切换会话绑定的本地 CLI 模型
+    const okModel = await handleRemoteRequest(
+      req('setConversationModel', { conversationId: convId, providerId: 'local-cli', model: 'claude' }),
+      { approvalPolicy: 'allow-all' }
+    )
+    expect(okModel.ok).toBe(true)
+
+    // confirm-high 策略拦截远程回滚（高危操作须回桌面确认）
+    const blockedRollback = await handleRemoteRequest(
+      req('rollbackFiles', { conversationId: convId, files: ['app.ts'] }),
+      { approvalPolicy: 'confirm-high' }
+    )
+    expect(blockedRollback.ok).toBe(false)
+    expect(blockedRollback.error).toContain('confirm-high')
+  })
 })

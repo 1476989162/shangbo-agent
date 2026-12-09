@@ -19,6 +19,7 @@ import { runSubagent, SPAWN_SUBAGENT_SCHEMA, SPAWN_TOOL_NAME } from './subagent'
 import { mcpManager, parseMcpToolName } from '../mcp/manager'
 import { deleteImageFile } from '../storage/images'
 import type {
+  ActiveSessionSummary,
   AgentEvent,
   AgentMode,
   AgentSendRequest,
@@ -805,6 +806,55 @@ export class AgentRuntime {
    * 缓冲上限截断）。这份快照直接读主进程内存，是「这一轮到底还在不在跑、
    * 在等哪个审批、任务清单到哪一步」的权威答案，用于切回会话后对账。
    */
+  /**
+   * 多会话并发态势板快照（T3 控制面）：
+   * 汇总所有正在运行、等待审批或排队中的会话，按「等待审批 > 运行中 > 排队中」排序。
+   */
+  listActiveSessions(): ActiveSessionSummary[] {
+    const activeIds = new Set<string>()
+    const runningByConv = new Map<string, ActiveRun>()
+    for (const run of this.runs.values()) {
+      activeIds.add(run.conversationId)
+      runningByConv.set(run.conversationId, run)
+    }
+    for (const [convId, q] of this.queues.entries()) {
+      if (q.length > 0) activeIds.add(convId)
+    }
+    const approvalsByConv = new Map<string, number>()
+    for (const item of this.approvalBroker.list()) {
+      activeIds.add(item.conversationId)
+      approvalsByConv.set(item.conversationId, (approvalsByConv.get(item.conversationId) ?? 0) + 1)
+    }
+
+    const items: ActiveSessionSummary[] = []
+    for (const conversationId of activeIds) {
+      const conv = repo.getConversation(conversationId)
+      const running = runningByConv.get(conversationId)
+      const queued = (this.queues.get(conversationId) ?? []).length
+      const pendingApprovals = approvalsByConv.get(conversationId) ?? 0
+      const status: ActiveSessionSummary['status'] =
+        pendingApprovals > 0 ? 'waiting_approval' : running ? 'running' : 'queued'
+      items.push({
+        conversationId,
+        title: conv?.title ?? '新对话',
+        workingDir: conv?.workingDir ?? null,
+        providerId: conv?.providerId ?? null,
+        model: conv?.model ?? null,
+        runId: running?.runId ?? null,
+        queued,
+        pendingApprovals,
+        status
+      })
+    }
+
+    const rank: Record<ActiveSessionSummary['status'], number> = {
+      waiting_approval: 0,
+      running: 1,
+      queued: 2
+    }
+    return items.sort((a, b) => rank[a.status] - rank[b.status] || b.pendingApprovals - a.pendingApprovals)
+  }
+
   conversationRuntimeState(conversationId: string): ConversationRuntimeState {
     const running = [...this.runs.values()].find((run) => run.conversationId === conversationId)
     const runId = running?.runId ?? null

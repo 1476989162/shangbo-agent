@@ -14,7 +14,10 @@ import type {
   Provider,
   ProviderInput,
   ProviderTestResult,
-  SendPayload
+  ActiveSessionSummary,
+  GitRollbackResult,
+  SendPayload,
+  WorkspaceDiffSnapshot
 } from './types'
 
 /** 导出会话的结果，与主进程 exporter.ts 的 ExportResult 对应。 */
@@ -45,6 +48,7 @@ export interface ShangboApi {
     setLeaf(conversationId: string, leafId: string): Promise<boolean>
     setWorkingDir(id: string, dir: string | null): Promise<Conversation | null>
     setMode(id: string, mode: AgentMode | null): Promise<Conversation | null>
+    setModel(id: string, providerId: string | null, model: string | null): Promise<Conversation | null>
     export(id: string): Promise<ExportResult>
   }
 
@@ -63,6 +67,8 @@ export interface ShangboApi {
     cancelQueued(conversationId: string, userMessageId: string): Promise<boolean>
     /** 某会话的实时运行态快照；切回会话时用它重建运行态并对账。 */
     runtimeState(conversationId: string): Promise<import('./types').ConversationRuntimeState>
+    /** 获取当前所有活跃会话（运行中 / 等待审批 / 排队中）的并发态势快照。 */
+    activeSessions(): Promise<ActiveSessionSummary[]>
     onEvent(handler: (event: AgentEvent) => void): void
     offEvent(): void
   }
@@ -125,6 +131,8 @@ export interface ShangboApi {
     getGitBranch(dir: string | null): Promise<string>
     getGitDiff(dir: string | null): Promise<string>
     getGitStatus(dir: string | null): Promise<string>
+    getGitDiffSummary(dir: string | null, maxPatchBytes?: number): Promise<WorkspaceDiffSnapshot>
+    rollbackGitFiles(dir: string | null, opts?: { files?: string[]; includeUntracked?: boolean }): Promise<GitRollbackResult>
     toggleDevTools(): Promise<boolean>
     openPath(path: string): Promise<string>
     execCommand(command: string, dir?: string | null): Promise<{ stdout: string; stderr: string; exitCode: number }>

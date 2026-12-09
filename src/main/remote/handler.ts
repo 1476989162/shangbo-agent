@@ -3,6 +3,7 @@ import log from 'electron-log/main'
 import * as repo from '../db/repo'
 import { agentRuntime } from '../agent/runtime'
 import { deleteConversationImages } from '../storage/images'
+import { getWorkspaceDiff, rollbackWorkspaceFiles } from '../git/diffRollback'
 import {
   ALLOWED_REMOTE_OPS,
   parseRemoteRequest,
@@ -41,7 +42,9 @@ const WRITE_OPS: ReadonlySet<RemoteOp> = new Set([
   'createConversation',
   'deleteConversation',
   'setLeaf',
-  'abort'
+  'abort',
+  'rollbackFiles',
+  'setConversationModel'
 ])
 
 /** 高危工具前缀：confirm-high 策略下必须回桌面确认，远程直接拒绝。
@@ -201,6 +204,37 @@ export async function handleRemoteRequest(
           remainingMs: Math.max(0, a.expiresAt - now)
         }))
         return { ok: true, data: approvals }
+      }
+      case 'listActiveRuns': {
+        return { ok: true, data: agentRuntime.listActiveSessions() }
+      }
+      case 'getGitDiff': {
+        const p = params as { conversationId: string; maxPatchBytes?: number }
+        const conversation = repo.getConversation(p.conversationId)
+        if (!conversation) return { ok: false, error: '会话不存在或已被删除' }
+        const diff = await getWorkspaceDiff(conversation.workingDir, { maxPatchBytes: p.maxPatchBytes })
+        return { ok: true, data: diff }
+      }
+      case 'rollbackFiles': {
+        if (ctx.approvalPolicy === 'confirm-high') {
+          return { ok: false, error: '代码回滚属于高危操作，confirm-high 策略下需回桌面确认' }
+        }
+        const p = params as { conversationId: string; files?: string[]; includeUntracked?: boolean }
+        const conversation = repo.getConversation(p.conversationId)
+        if (!conversation) return { ok: false, error: '会话不存在或已被删除' }
+        const result = await rollbackWorkspaceFiles(conversation.workingDir, {
+          files: p.files,
+          includeUntracked: p.includeUntracked
+        })
+        if (!result.ok) return { ok: false, error: result.error ?? '回滚失败' }
+        return { ok: true, data: result }
+      }
+      case 'setConversationModel': {
+        const p = params as { conversationId: string; providerId: string | null; model: string | null }
+        const conversation = repo.getConversation(p.conversationId)
+        if (!conversation) return { ok: false, error: '会话不存在或已被删除' }
+        repo.updateConversation(p.conversationId, { providerId: p.providerId, model: p.model })
+        return { ok: true, data: repo.getConversation(p.conversationId) }
       }
       default: {
         return { ok: false, error: `不支持的远程操作：${String(op)}` }

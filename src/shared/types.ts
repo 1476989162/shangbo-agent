@@ -649,3 +649,48 @@ export interface UpdateState {
   /** 本次状态生成时间戳，渲染层用它丢弃乱序到达的旧事件。 */
   updatedAt: number
 }
+
+/* ------------------------------------------------------------------ */
+/* 多会话态势板与 Git Diff / 安全回滚（T3 控制面）                       */
+/* ------------------------------------------------------------------ */
+
+export type ActiveSessionStatus = 'waiting_approval' | 'running' | 'queued'
+
+export interface ActiveSessionSummary {
+  conversationId: string
+  title: string
+  workingDir: string | null
+  providerId: string | null
+  model: string | null
+  runId: string | null
+  queued: number
+  pendingApprovals: number
+  status: ActiveSessionStatus
+}
+
+export type GitDiffFileStatus = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked'
+
+export interface GitDiffFile {
+  path: string
+  status: GitDiffFileStatus
+  staged: boolean
+  insertions: number
+  deletions: number
+}
+
+export interface WorkspaceDiffSnapshot {
+  isGitRepo: boolean
+  branch: string
+  clean: boolean
+  files: GitDiffFile[]
+  patch: string
+  truncated: boolean
+}
+
+export interface GitRollbackResult {
+  ok: boolean
+  restoredFiles: string[]
+  removedUntracked: string[]
+  backupRef: string | null
+  error?: string
+}

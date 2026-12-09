@@ -24,6 +24,8 @@ const api: ShangboApi = {
       ipcRenderer.invoke(IPC.conversationSetLeaf, conversationId, leafId),
     setWorkingDir: (id, dir) => ipcRenderer.invoke(IPC.conversationSetWorkingDir, id, dir),
     setMode: (id, mode: AgentMode | null) => ipcRenderer.invoke(IPC.conversationSetMode, id, mode),
+    setModel: (id, providerId, model) =>
+      ipcRenderer.invoke(IPC.conversationSetModel, id, providerId, model),
     export: (id) => ipcRenderer.invoke(IPC.conversationExport, id)
   },
 
@@ -42,6 +44,7 @@ const api: ShangboApi = {
       ipcRenderer.invoke(IPC.chatCancelQueued, conversationId, userMessageId),
     runtimeState: (conversationId: string) =>
       ipcRenderer.invoke(IPC.chatRuntimeState, conversationId),
+    activeSessions: () => ipcRenderer.invoke(IPC.chatActiveSessions),
     // 事件流是全局单例，因此不做按 handler 的精确解绑，避免跨 contextBridge 传递函数引用
     onEvent: (handler: (event: AgentEvent) => void) => {
       ipcRenderer.removeAllListeners(IPC.agentEvent)
@@ -74,6 +77,10 @@ const api: ShangboApi = {
     getGitBranch: (dir: string | null) => ipcRenderer.invoke(IPC.appGitBranch, dir),
     getGitDiff: (dir: string | null) => ipcRenderer.invoke(IPC.appGitDiff, dir),
     getGitStatus: (dir: string | null) => ipcRenderer.invoke(IPC.appGitStatus, dir),
+    getGitDiffSummary: (dir: string | null, maxPatchBytes?: number) =>
+      ipcRenderer.invoke(IPC.appGitDiffSummary, dir, maxPatchBytes),
+    rollbackGitFiles: (dir: string | null, opts?: { files?: string[]; includeUntracked?: boolean }) =>
+      ipcRenderer.invoke(IPC.appGitRollback, dir, opts),
     toggleDevTools: () => ipcRenderer.invoke(IPC.appToggleDevTools),
     openPath: (path: string) => ipcRenderer.invoke(IPC.appOpenPath, path),
     execCommand: (command: string, dir?: string | null) =>

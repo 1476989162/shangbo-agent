@@ -21,7 +21,11 @@ export const RemoteOpSchema = z.enum([
   'approve',
   'regenerate',
   'cancelQueued',
-  'listApprovals'
+  'listApprovals',
+  'listActiveRuns',
+  'getGitDiff',
+  'rollbackFiles',
+  'setConversationModel'
 ])
 
 export type RemoteOp = z.infer<typeof RemoteOpSchema>
@@ -61,6 +65,27 @@ const CancelQueuedParams = z
   .object({ conversationId: z.string().min(1), userMessageId: z.string().min(1) })
   .strict()
 const ListApprovalsParams = z.object({}).strict()
+const ListActiveRunsParams = z.object({}).strict()
+const GetGitDiffParams = z
+  .object({
+    conversationId: z.string().min(1),
+    maxPatchBytes: z.number().int().min(1024).max(512 * 1024).optional()
+  })
+  .strict()
+const RollbackFilesParams = z
+  .object({
+    conversationId: z.string().min(1),
+    files: z.array(z.string().min(1).max(1000)).max(200).optional(),
+    includeUntracked: z.boolean().optional()
+  })
+  .strict()
+const SetConversationModelParams = z
+  .object({
+    conversationId: z.string().min(1),
+    providerId: z.string().min(1).max(200).nullable(),
+    model: z.string().min(1).max(200).nullable()
+  })
+  .strict()
 
 /** 每个 op 对应的 params schema，用于 handler 统一校验。 */
 export const RemoteParamsSchemas = {
@@ -74,7 +99,11 @@ export const RemoteParamsSchemas = {
   approve: ApproveParams,
   regenerate: RegenerateParams,
   cancelQueued: CancelQueuedParams,
-  listApprovals: ListApprovalsParams
+  listApprovals: ListApprovalsParams,
+  listActiveRuns: ListActiveRunsParams,
+  getGitDiff: GetGitDiffParams,
+  rollbackFiles: RollbackFilesParams,
+  setConversationModel: SetConversationModelParams
 } as const
 
 export const RemoteRequestSchema = z.object({
