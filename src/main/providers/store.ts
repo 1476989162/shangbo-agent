@@ -5,6 +5,7 @@ import { getSetting, setSetting } from '../settings'
 import { anthropicAdapter } from './anthropic'
 import { openAiCompatibleAdapter } from './openai'
 import { openAiResponsesAdapter } from './responses'
+import { localCliAdapter } from './localCli'
 import type { Provider, ProviderInput, ProviderKind } from '../../shared/types'
 import type { ProviderAdapter } from './types'
 
@@ -21,6 +22,9 @@ export const MAGPIE_BASE_URL = 'http://127.0.0.1:34254/v1'
  */
 export const LOCAL_ENGINE_BASE_URL = 'http://127.0.0.1:8080/v1'
 export const LOCAL_ENGINE_MODELS = ['Qwen3.8-Flash-Next', 'Qwen3.6-35B-A3B', 'Qwen2.5-7B']
+
+/** 本地 CLI Agent 的内置模型：CLI 名即模型名，可带 :子模型（如 claude:sonnet）。 */
+export const LOCAL_CLI_MODELS = ['claude', 'codex', 'opencode', 'qoder']
 export const MAGPIE_MODELS = [
   'trae-cn/deepseek-v4.1-flash-max',
   'maas-qianwenaiapi/deepseek-v4.1-flash-1017',
@@ -51,7 +55,7 @@ function toProvider(row: ProviderRow): Provider {
     enabled: row.enabled === 1,
     priority: row.priority,
     headers: JSON.parse(row.headers || '{}') as Record<string, string>,
-    hasApiKey: hasSecret(secretKey(row.id)),
+    hasApiKey: row.kind === 'local-cli' ? true : hasSecret(secretKey(row.id)),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
@@ -137,6 +141,7 @@ export function getApiKey(id: string): string | null {
 export function adapterForKind(kind: ProviderKind): ProviderAdapter {
   if (kind === 'anthropic') return anthropicAdapter
   if (kind === 'openai-responses') return openAiResponsesAdapter
+  if (kind === 'local-cli') return localCliAdapter
   return openAiCompatibleAdapter
 }
 
@@ -214,6 +219,14 @@ export function ensureDefaultProviders(): void {
       models: [...LOCAL_ENGINE_MODELS],
       enabled: false,
       priority: 95
+    },
+    {
+      name: '本地 CLI Agent',
+      kind: 'local-cli',
+      baseUrl: '',
+      models: [...LOCAL_CLI_MODELS],
+      enabled: false,
+      priority: 99
     }
   ]
 
@@ -228,6 +241,7 @@ export function ensureDefaultProviders(): void {
   // 用户在尚搏下拉里看不到就是因为这里没收录。自动补齐，不覆盖用户已有勾选。
   healMagpieModels()
   healLocalEngineProvider()
+  healLocalCliProvider()
 }
 
 /**
@@ -247,6 +261,27 @@ export function healLocalEngineProvider(): void {
       models: [...LOCAL_ENGINE_MODELS],
       enabled: false,
       priority: 95
+    })
+  } catch {
+    // 自愈失败不挡启动，用户可手动新增供应商
+  }
+}
+
+/**
+ * 老库自愈：已种子化过的库不会再走 presets，这里补一个默认禁用的本地 CLI Agent。
+ * 幂等；按 kind 判定存在性（local-cli 没有 baseUrl，不能用地址去重）。
+ */
+export function healLocalCliProvider(): void {
+  try {
+    const existing = getDb().prepare('SELECT id FROM providers WHERE kind = ?').get('local-cli')
+    if (existing) return
+    upsertProvider({
+      name: '本地 CLI Agent',
+      kind: 'local-cli',
+      baseUrl: '',
+      models: [...LOCAL_CLI_MODELS],
+      enabled: false,
+      priority: 99
     })
   } catch {
     // 自愈失败不挡启动，用户可手动新增供应商

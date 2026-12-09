@@ -3,13 +3,14 @@ project(shangbo_agent_c C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include_directories(include)
 
 if(MSVC)
-    add_compile_options(/W3 /D_CRT_SECURE_NO_WARNINGS /utf-8)
+    add_compile_options(/W3 /O2 /D_CRT_SECURE_NO_WARNINGS /utf-8)
 else()
-    add_compile_options(-Wall -Wextra -O2)
+    add_compile_options(-Wall -Wextra -O3)
 endif()
 
 set(CORE_SOURCES
@@ -22,9 +23,14 @@ set(CORE_SOURCES
     src/agent_runtime.c
     src/json_rpc.c
     src/native_process.c
+    src/c_abi.c
 )
 
 add_library(shangbo_core STATIC ${CORE_SOURCES})
+
+add_library(shangbo_core_shared SHARED ${CORE_SOURCES})
+set_target_properties(shangbo_core_shared PROPERTIES OUTPUT_NAME "shangbo_core")
+target_compile_definitions(shangbo_core_shared PRIVATE SHANGBO_BUILD_SHARED)
 
 add_executable(shangbo_agent src/main.c)
 target_link_libraries(shangbo_agent PRIVATE shangbo_core)

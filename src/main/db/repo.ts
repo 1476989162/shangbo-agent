@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import log from 'electron-log/main'
+import type Database from 'better-sqlite3'
 import { getDb } from './index'
 import type {
   AgentMode,
@@ -11,6 +12,23 @@ import type {
   UsageMode,
   Usage
 } from '../../shared/types'
+
+const stmtCache = new WeakMap<Database.Database, Map<string, Database.Statement<unknown[], unknown>>>()
+
+function prepareCached(sql: string): Database.Statement<unknown[], unknown> {
+  const db = getDb()
+  let cache = stmtCache.get(db)
+  if (!cache) {
+    cache = new Map()
+    stmtCache.set(db, cache)
+  }
+  let stmt = cache.get(sql)
+  if (!stmt) {
+    stmt = db.prepare(sql)
+    cache.set(sql, stmt)
+  }
+  return stmt
+}
 
 /* ------------------------------------------------------------------ */
 /* 行映射                                                              */
@@ -105,7 +123,7 @@ export function listConversations(): Conversation[] {
 }
 
 export function getConversation(id: string): Conversation | null {
-  const row = getDb().prepare('SELECT * FROM conversations WHERE id = ?').get(id) as
+  const row = prepareCached('SELECT * FROM conversations WHERE id = ?').get(id) as
     | ConversationRow
     | undefined
   return row ? toConversation(row) : null
@@ -132,8 +150,7 @@ export function createConversation(input?: Partial<Conversation>): Conversation 
       createdAt: now,
       updatedAt: now
     })
-  getDb()
-    .prepare('INSERT OR IGNORE INTO conversation_state (conversation_id, active_leaf_id) VALUES (?, NULL)')
+  prepareCached('INSERT OR IGNORE INTO conversation_state (conversation_id, active_leaf_id) VALUES (?, NULL)')
     .run(id)
   return getConversation(id)!
 }
@@ -169,12 +186,12 @@ export function updateConversation(
 
 /** 首次产生对话内容时用首条用户消息生成标题，之后不再自动覆盖。 */
 export function touchConversation(id: string): void {
-  getDb().prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(Date.now(), id)
+  prepareCached('UPDATE conversations SET updated_at = ? WHERE id = ?').run(Date.now(), id)
 }
 
 /** 读取会话的轮间摘要缓存；损坏或缺失时返回 null。 */
 export function getConversationSummary(id: string): ConversationSummary | null {
-  const row = getDb().prepare('SELECT summary_json FROM conversations WHERE id = ?').get(id) as
+  const row = prepareCached('SELECT summary_json FROM conversations WHERE id = ?').get(id) as
     | { summary_json: string | null }
     | undefined
   if (!row?.summary_json) return null
@@ -193,14 +210,13 @@ export function getConversationSummary(id: string): ConversationSummary | null {
 
 /** 写入轮间摘要缓存。 */
 export function setConversationSummary(id: string, summary: ConversationSummary): void {
-  getDb()
-    .prepare('UPDATE conversations SET summary_json = ? WHERE id = ?')
+  prepareCached('UPDATE conversations SET summary_json = ? WHERE id = ?')
     .run(JSON.stringify(summary), id)
 }
 
 export function deleteConversation(id: string): void {
   // messages / conversation_state 由外键级联清理
-  getDb().prepare('DELETE FROM conversations WHERE id = ?').run(id)
+  prepareCached('DELETE FROM conversations WHERE id = ?').run(id)
 }
 
 export function setActiveLeaf(conversationId: string, leafId: string | null): void {
@@ -213,8 +229,7 @@ export function setActiveLeaf(conversationId: string, leafId: string | null): vo
 }
 
 export function getActiveLeaf(conversationId: string): string | null {
-  const row = getDb()
-    .prepare('SELECT active_leaf_id FROM conversation_state WHERE conversation_id = ?')
+  const row = prepareCached('SELECT active_leaf_id FROM conversation_state WHERE conversation_id = ?')
     .get(conversationId) as { active_leaf_id: string | null } | undefined
   return row?.active_leaf_id ?? null
 }
@@ -224,22 +239,20 @@ export function getActiveLeaf(conversationId: string): string | null {
 /* ------------------------------------------------------------------ */
 
 export function getMessage(id: string): Message | null {
-  const row = getDb().prepare('SELECT * FROM messages WHERE id = ?').get(id) as
+  const row = prepareCached('SELECT * FROM messages WHERE id = ?').get(id) as
     | MessageRow
     | undefined
   return row ? toMessage(row) : null
 }
 
 export function listMessages(conversationId: string): Message[] {
-  const rows = getDb()
-    .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC')
+  const rows = prepareCached('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC')
     .all(conversationId) as MessageRow[]
   return rows.map(toMessage)
 }
 
 export function listChildren(messageId: string): Message[] {
-  const rows = getDb()
-    .prepare('SELECT * FROM messages WHERE parent_id = ? ORDER BY created_at ASC')
+  const rows = prepareCached('SELECT * FROM messages WHERE parent_id = ? ORDER BY created_at ASC')
     .all(messageId) as MessageRow[]
   return rows.map(toMessage)
 }
@@ -379,8 +392,7 @@ export function updateMessage(
  * 只改 parent_id，不碰分支切换（active_leaf 由调用方决定）。
  */
 export function reparentMessage(messageId: string, parentId: string | null): void {
-  getDb()
-    .prepare('UPDATE messages SET parent_id = ?, updated_at = ? WHERE id = ?')
+  prepareCached('UPDATE messages SET parent_id = ?, updated_at = ? WHERE id = ?')
     .run(parentId, Date.now(), messageId)
 }
 
@@ -427,14 +439,12 @@ export function deleteSubtree(messageId: string): void {
  * 队列已丢，永远不会有回复，一并标记为 aborted，避免成为永远挂着的孤立旁支。
  */
 export function settleOrphanStreamingMessages(): void {
-  const result = getDb()
-    .prepare("UPDATE messages SET status = 'aborted' WHERE status IN ('streaming', 'pending')")
+  const result = prepareCached("UPDATE messages SET status = 'aborted' WHERE status IN ('streaming', 'pending')")
     .run()
   if (result.changes > 0) {
     log.info(`[db] 已将 ${result.changes} 条中断的流式消息标记为 aborted`)
   }
-  const queued = getDb()
-    .prepare("UPDATE messages SET status = 'aborted' WHERE role = 'user' AND status = 'queued'")
+  const queued = prepareCached("UPDATE messages SET status = 'aborted' WHERE role = 'user' AND status = 'queued'")
     .run()
   if (queued.changes > 0) {
     log.info(`[db] 已将 ${queued.changes} 条崩溃残留的排队消息标记为 aborted`)
@@ -477,7 +487,7 @@ function collectPathIds(startId: string): string[] {
   while (cursor && !seen.has(cursor)) {
     seen.add(cursor)
     ids.push(cursor)
-    const row = getDb().prepare('SELECT parent_id FROM messages WHERE id = ?').get(cursor) as {
+    const row = prepareCached('SELECT parent_id FROM messages WHERE id = ?').get(cursor) as {
       parent_id: string | null
     } | undefined
     if (!row) break

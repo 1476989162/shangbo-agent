@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { ProviderHttpError, readSse } from './sse'
+import { fetchProviderModels, joinUrl, parseJsonArgs, readErrorBody } from './http'
 import { isResponsesModel, openAiResponsesAdapter } from './responses'
 import {
   textOf,
@@ -22,10 +23,6 @@ interface ToolCallAccumulator {
   id: string
   name: string
   args: string
-}
-
-function joinUrl(baseUrl: string, path: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}${path}`
 }
 
 /** 把 `unknown` 收成非负数；缺失、非数字、NaN 一律视为「本帧没有该字段」。 */
@@ -96,16 +93,6 @@ export function mergeUsage(
       : {})
   }
 }
-function parseArgs(raw: string): unknown {
-  const trimmed = raw.trim()
-  if (!trimmed) return {}
-  try {
-    return JSON.parse(trimmed)
-  } catch {
-    return { __raw: trimmed }
-  }
-}
-
 function toOpenAiMessages(system: string | undefined, messages: LLMMessage[]): unknown[] {
   const out: Record<string, unknown>[] = []
   if (system) out.push({ role: 'system', content: system })
@@ -169,14 +156,6 @@ function toOpenAiMessages(system: string | undefined, messages: LLMMessage[]): u
   }
 
   return out
-}
-
-async function readErrorBody(response: Response): Promise<string> {
-  try {
-    return await response.text()
-  } catch {
-    return '<无法读取响应体>'
-  }
 }
 
 export const openAiCompatibleAdapter: ProviderAdapter = {
@@ -306,7 +285,7 @@ export const openAiCompatibleAdapter: ProviderAdapter = {
         // 因此仍需兜底生成一个。用 UUID 而不是随机串，保证同一个响应重放时 id 一致、便于排查。
         id: acc.id || `call_${randomUUID()}`,
         name: acc.name,
-        input: parseArgs(acc.args)
+        input: parseJsonArgs(acc.args)
       }
     }
 
@@ -315,22 +294,11 @@ export const openAiCompatibleAdapter: ProviderAdapter = {
   },
 
   async listModels(context: ProviderContext): Promise<string[]> {
-    const response = await fetch(joinUrl(context.baseUrl, '/models'), {
-      headers: {
-        authorization: `Bearer ${context.apiKey}`,
-        ...withAgentHeaders(context.headers)
-      },
-      signal: context.signal
-    })
-    if (!response.ok) {
-      throw new ProviderHttpError(
-        response.status,
-        await readErrorBody(response),
-        'OpenAI 兼容接口',
-        response.headers.get('retry-after')
-      )
-    }
-    const payload = (await response.json()) as { data?: { id: string }[] }
-    return (payload.data ?? []).map((item) => item.id).sort()
+    return fetchProviderModels(
+      joinUrl(context.baseUrl, '/models'),
+      { authorization: `Bearer ${context.apiKey}` },
+      context,
+      'OpenAI 兼容接口'
+    )
   }
 }

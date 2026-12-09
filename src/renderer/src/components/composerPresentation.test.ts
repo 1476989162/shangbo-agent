@@ -8,6 +8,7 @@ import {
 describe('输入区展示逻辑', () => {
   it('按模型名推断上下文上限', () => {
     expect(resolveModelContextLimit('SenseNova-1M')).toBe(1_000_000)
+    expect(resolveModelContextLimit('subq/subq-savant-1.4')).toBe(1_000_000)
     expect(resolveModelContextLimit('claude-sonnet-4')).toBe(200_000)
     expect(resolveModelContextLimit('gpt-4o')).toBe(128_000)
     expect(resolveModelContextLimit('unknown')).toBe(128_000)

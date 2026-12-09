@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SettingSwitch from '../ui/SettingSwitch.vue'
+import SettingRow from '../ui/SettingRow.vue'
 import { onMounted, ref, watch } from 'vue'
 
 const props = withDefaults(
@@ -261,16 +263,9 @@ onMounted(async () => {
 
     <!-- 项目级配置卡片 -->
     <div class="mcp-card-block">
-      <div class="setting-row">
-        <div class="row-text">
-          <span class="setting-label">启用项目级 MCP</span>
-          <span class="row-sub">允许自动从项目根目录下的 .trae/mcp.json 或 .mcp.json 中加载 MCP 配置</span>
-        </div>
-        <label class="switch-control">
-          <input v-model="projectMcpEnabled" type="checkbox" @change="toggleProjectMcp" />
-          <span class="switch-slider" />
-        </label>
-      </div>
+      <SettingRow label="启用项目级 MCP" sub="允许自动从项目根目录下的 .trae/mcp.json 或 .mcp.json 中加载 MCP 配置">
+        <SettingSwitch v-model="projectMcpEnabled" @change="toggleProjectMcp" />
+      </SettingRow>
     </div>
 
     <!-- 已配置的 MCP Servers 主面板 -->
@@ -325,14 +320,7 @@ onMounted(async () => {
 
           <div class="server-right-actions">
             <button class="server-gear-btn" title="配置服务器参数" @click="openMcpEdit(server.id)">⚙</button>
-            <label class="switch-control">
-              <input
-                type="checkbox"
-                :checked="server.enabled"
-                @change="toggleMcpServer(server)"
-              />
-              <span class="switch-slider" />
-            </label>
+            <SettingSwitch :model-value="server.enabled" @change="toggleMcpServer(server)" />
           </div>
         </div>
       </div>
@@ -387,153 +375,11 @@ onMounted(async () => {
 
 <style scoped>
 
-.content-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-
-.pane-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-
-.section-block {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-
-.divider {
-  height: 1px;
-  background: var(--border);
-  margin: 6px 0;
-}
-
-
-.setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-
-.setting-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-
-.row-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-
-.row-sub {
-  font-size: 12px;
-  color: var(--text-subtle);
-}
-
-
-.select-control {
-  padding: 6px 12px;
-  font-size: 12.5px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  color: var(--text);
-  outline: none;
-}
-
-.switch-control {
-  position: relative;
-  display: inline-block;
-  width: 36px;
-  height: 20px;
-  cursor: pointer;
-}
-
-
-.switch-control input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-
-.switch-slider {
-  position: absolute;
-  inset: 0;
-  background: var(--border-strong);
-  border-radius: 20px;
-  transition: 0.2s;
-}
-
-
-.switch-slider:before {
-  position: absolute;
-  content: '';
-  height: 14px;
-  width: 14px;
-  left: 3px;
-  bottom: 3px;
-  background: white;
-  border-radius: 50%;
-  transition: 0.2s;
-}
-
-
-.switch-control input:checked + .switch-slider {
-  background: var(--accent);
-}
-
-
-.switch-control input:checked + .switch-slider:before {
-  transform: translateX(16px);
-}
-
-
-.field-label {
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.info-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  padding: 12px;
-  background: var(--surface);
-  border-radius: var(--radius);
-  font-size: 12.5px;
-}
-
-
-.info-item {
-  display: flex;
-  gap: 6px;
-}
-
-
-.info-k {
-  color: var(--text-muted);
-}
-
 .mcp-pane {
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
-
 
 .mcp-subnav-row {
   display: flex;
@@ -542,7 +388,6 @@ onMounted(async () => {
   border-bottom: 1px solid var(--border);
   padding-bottom: 8px;
 }
-
 
 .mcp-subnav-item {
   font-size: 13px;
@@ -553,17 +398,14 @@ onMounted(async () => {
   transition: color 0.12s ease;
 }
 
-
 .mcp-subnav-item:hover {
   color: var(--text);
 }
-
 
 .mcp-subnav-item.active {
   color: var(--text);
   font-weight: 600;
 }
-
 
 .mcp-subnav-item.active::after {
   content: '';
@@ -575,7 +417,6 @@ onMounted(async () => {
   background: var(--text);
 }
 
-
 .mcp-card-block {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -583,14 +424,12 @@ onMounted(async () => {
   padding: 14px 16px;
 }
 
-
 .servers-block {
   padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
-
 
 .mcp-servers-head {
   display: flex;
@@ -600,7 +439,6 @@ onMounted(async () => {
   padding-bottom: 12px;
 }
 
-
 .servers-heading {
   margin: 0;
   font-size: 14px;
@@ -608,20 +446,11 @@ onMounted(async () => {
   color: var(--text);
 }
 
-
-.servers-subtle {
-  margin: 3px 0 0;
-  font-size: 11.5px;
-  color: var(--text-subtle);
-}
-
-
 .servers-head-actions {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-
 
 .btn-add-mcp {
   background: #111111;
@@ -629,11 +458,9 @@ onMounted(async () => {
   border: none;
 }
 
-
 .mcp-add-wrap {
   position: relative;
 }
-
 
 .mcp-add-menu {
   position: absolute;
@@ -650,18 +477,11 @@ onMounted(async () => {
   z-index: 50;
 }
 
-
-.submodal-spacer {
-  flex: 1;
-}
-
-
 .mcp-servers-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-
 
 .mcp-server-row {
   display: flex;
@@ -674,16 +494,13 @@ onMounted(async () => {
   transition: all 0.12s ease;
 }
 
-
 .mcp-server-row:hover {
   border-color: var(--border-strong);
 }
 
-
 .mcp-server-row.disabled {
   opacity: 0.6;
 }
-
 
 .server-left {
   display: flex;
@@ -691,13 +508,11 @@ onMounted(async () => {
   gap: 10px;
 }
 
-
 .server-expand-arrow {
   color: var(--text-subtle);
   font-size: 14px;
   cursor: pointer;
 }
-
 
 .server-icon-badge {
   width: 26px;
@@ -712,7 +527,6 @@ onMounted(async () => {
   font-weight: 700;
 }
 
-
 .server-icon-badge.docker { background: #0db7ed; }
 
 .server-icon-badge.chrome { background: #4285f4; }
@@ -725,19 +539,16 @@ onMounted(async () => {
 
 .server-icon-badge.ddg { background: #de5833; }
 
-
 .server-meta-col {
   display: flex;
   flex-direction: column;
 }
-
 
 .server-name-row {
   display: flex;
   align-items: center;
   gap: 6px;
 }
-
 
 .server-name-txt {
   font-size: 12.5px;
@@ -746,13 +557,11 @@ onMounted(async () => {
   font-family: var(--font-mono, monospace);
 }
 
-
 .server-check-mark {
   color: var(--success);
   font-size: 12px;
   font-weight: bold;
 }
-
 
 .server-warn-pill {
   font-size: 10px;
@@ -762,13 +571,11 @@ onMounted(async () => {
   border-radius: 4px;
 }
 
-
 .server-right-actions {
   display: flex;
   align-items: center;
   gap: 12px;
 }
-
 
 .server-gear-btn {
   background: none;
@@ -778,215 +585,8 @@ onMounted(async () => {
   cursor: pointer;
 }
 
-
 .server-gear-btn:hover {
   color: var(--text);
 }
 
-.switch-control {
-  position: relative;
-  display: inline-block;
-  width: 36px;
-  height: 20px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-
-
-.switch-control input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-
-.switch-slider {
-  position: absolute;
-  inset: 0;
-  background: var(--border-strong);
-  border-radius: 20px;
-  transition: all 0.2s ease;
-}
-
-
-.switch-slider::before {
-  position: absolute;
-  content: '';
-  height: 14px;
-  width: 14px;
-  left: 3px;
-  bottom: 3px;
-  background: #ffffff;
-  border-radius: 50%;
-  transition: all 0.2s ease;
-}
-
-
-.switch-control input:checked + .switch-slider {
-  background: var(--success);
-}
-
-
-.switch-control input:checked + .switch-slider::before {
-  transform: translateX(16px);
-}
-
-.submodal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(2px);
-  z-index: 1100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-
-.submodal-card {
-  width: 480px;
-  max-width: 90vw;
-  background: var(--bg-elevated, #ffffff);
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  padding: 20px 22px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25);
-  animation: popupSlideUp 0.15s ease-out;
-}
-
-
-.submodal-wide {
-  width: 580px;
-}
-
-
-.submodal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-
-.submodal-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--text);
-  margin: 0;
-}
-
-
-.btn-submodal-close {
-  background: none;
-  border: none;
-  font-size: 20px;
-  cursor: pointer;
-  color: var(--text-muted);
-  line-height: 1;
-}
-
-
-.btn-submodal-close:hover {
-  color: var(--text);
-}
-
-
-.submodal-tip {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin: 0 0 14px 0;
-  line-height: 1.45;
-}
-
-
-.submodal-textarea {
-  width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: 12.5px;
-  color: var(--text);
-  resize: vertical;
-  font-family: inherit;
-  margin-bottom: 16px;
-  box-sizing: border-box;
-}
-
-
-.submodal-textarea:focus,
-
-.submodal-input:focus {
-  border-color: var(--primary);
-  outline: none;
-}
-
-
-.submodal-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-
-.submodal-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-
-.field-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-
-.submodal-input {
-  width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  color: var(--text);
-  box-sizing: border-box;
-}
-
-
-.submodal-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-
-.wish-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-
-.wish-field .submodal-textarea,
-
-.wish-field .submodal-input {
-  margin-bottom: 0;
-}
-
-
-.wish-field-hint {
-  color: var(--text-subtle);
-  font-size: 11px;
-}
-
-
-.wish-path-row .submodal-input {
-  flex: 1;
-  min-width: 0;
-}
 </style>

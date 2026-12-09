@@ -2,7 +2,7 @@
 
 运行在本机的个人 Agent 桌面应用：多模型接入、工具调用、会话以树形存储（支持分支与重新生成）。
 
-当前版本：**0.9.8**
+当前版本：**0.9.15**
 
 - [功能说明](./docs/功能说明.md) —— 这个版本能做什么（面向使用者）
 - [更新日志](./CHANGELOG.md) —— 每个版本改了什么（面向开发者）
@@ -118,6 +118,24 @@ npm run dist
 - **Base URL**：OpenAI 兼容协议（DeepSeek、通义、GLM、Ollama、vLLM 等）要带版本前缀，例如 `https://api.deepseek.com/v1`；Anthropic 填 `https://api.anthropic.com`，不要带 `/v1`。
 - **降级行为**：把多个供应商都启用并设置不同的优先级（数值越小越先使用），它们会互为备份。但只有网络错误、首字节超时（连接后 30 秒未返回任何数据）、408、429、5xx 才会自动降级；401 / 400 这类配置错误会直接报错，不会静默切到下一个供应商——否则真正的问题会被掩盖。
 - **本地 Ollama**：Base URL 用 `http://localhost:11434/v1`，API Key 随便填一个非空值即可。
+
+### 免密钥：把本机 CLI 当模型后端
+
+列表里预置了一个默认停用的「本地 CLI Agent」（协议 `local-cli`）。它不起 HTTP 请求，而是直接 spawn 本机**已登录**的 CLI 子进程，把它的流式输出接成对话：
+
+1. 确认本机装了且登录过下列任一 CLI（`claude --version` 能出版本号即可）
+2. 在「模型供应商」里启用「本地 CLI Agent」，或新建一个协议选「本地 CLI Agent」
+3. 模型名填 **CLI 名**，可带子模型：`claude`、`claude:sonnet`、`codex`、`opencode:gpt-5`、`qoder`
+4. 点「重新获取模型」会探测本机实际装了哪几个 CLI（不需要填 API Key）
+
+约定：
+
+- 支持的 CLI：`claude` / `codex` / `opencode` / `qoder`，不认识的标识会直接报错并列出可选值。
+- 端点与密钥留空即可：该协议不走网络、不读第三方认证文件，密钥环里也不会为它存东西。
+- 参数全部以 argv 数组传递（`spawn` 且不经 shell），提示词不会被 shell 解释，因此没有命令拼接注入面。
+- 工作目录可用高级设置里的自定义请求头 `x-working-dir` 指定。
+- 首次调用可能较慢（CLI 冷启动），且**消耗的是该 CLI 自己的订阅额度**，不走本应用的供应商密钥。
+- 真实链路冒烟（会真的 spawn 本机 CLI，默认跳过）：`set SHANGBO_LIVE_CLI=1 && npx vitest run src/main/providers/localCli.live.test.ts`。
 
 ## 数据与密钥存放位置
 

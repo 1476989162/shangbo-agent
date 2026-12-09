@@ -6,6 +6,7 @@ import type { AutonomyLevel, CCoreEngineStatus } from '../../shared/types'
 import type { SafetyCategory, SafetyContext, SafetyTier, SafetyVerdict } from './safety'
 import type { InjectionFinding, InjectionLevel } from './injectionDetector'
 import type { ToolRecord } from './loopGuard'
+import { getCCoreNativeFfi } from './cCoreFfi'
 
 export type { CCoreEngineStatus }
 
@@ -317,6 +318,8 @@ export class CCoreBridge {
    */
   public async auditHardLines(command: string): Promise<SafetyVerdict | null> {
     if (!command.trim()) return null
+    const ffi = getCCoreNativeFfi()
+    if (ffi) return ffi.auditHardLines(command)
     try {
       interface AuditResponse {
         hit: boolean
@@ -359,6 +362,8 @@ export class CCoreBridge {
     const path = typeof record.path === 'string' ? record.path : (rawCwd ? effectiveWorkspace : '')
     const command = typeof record.command === 'string' ? record.command : ''
     const userDataDir = this.resolveUserDataDir()
+    const ffi = getCCoreNativeFfi()
+    if (ffi) return ffi.classifyToolCall(toolName, path, command, ctx.autonomy, effectiveWorkspace, userDataDir)
 
     try {
       interface ClassifyResponse {
@@ -392,8 +397,10 @@ export class CCoreBridge {
    * Check if command is safe for auto approval (asynchronous).
    */
   public async isCommandSafe(command: string, workspace = '.'): Promise<boolean | null> {
+    const userDataDir = this.resolveUserDataDir()
+    const ffi = getCCoreNativeFfi()
+    if (ffi) return ffi.isCommandSafe(command, workspace, userDataDir)
     try {
-      const userDataDir = this.resolveUserDataDir()
       const res = await this.callRpc<{ safe: boolean }>('is_command_safe', {
         command,
         workspace,
@@ -412,6 +419,8 @@ export class CCoreBridge {
    */
   public async scanInjectionRules(text: string): Promise<InjectionFinding> {
     if (!text.trim()) return { level: 'none', reason: '空内容。', via: 'rule' }
+    const ffi = getCCoreNativeFfi()
+    if (ffi) return ffi.scanInjectionRules(text)
     try {
       interface InjResponse {
         level: InjectionLevel
@@ -432,6 +441,8 @@ export class CCoreBridge {
    */
   public async detectStuck(history: ToolRecord[], limit = 3): Promise<string | null> {
     if (limit <= 0 || history.length < limit) return null
+    const ffi = getCCoreNativeFfi()
+    if (ffi) return ffi.detectStuck(history, limit)
     try {
       interface StuckResponse {
         stuck: boolean

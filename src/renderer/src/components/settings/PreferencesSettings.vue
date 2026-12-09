@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SettingSwitch from '../ui/SettingSwitch.vue'
+import SettingRow from '../ui/SettingRow.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useChatStore } from '../../stores/chat'
 import { currentLanguage, t } from '../../i18n'
@@ -288,20 +290,9 @@ onBeforeUnmount(() => {
     <div class="section-block">
       <h3 class="pane-title">通知提醒 (Notifications)</h3>
 
-      <div class="setting-row">
-        <div class="row-text">
-          <span class="setting-label">回复完成通知 (Response completions)</span>
-          <span class="row-sub">当助手完成长任务的生成后发送系统桌面通知，适合耗时较长的推理任务。</span>
-        </div>
-        <label class="switch-control">
-          <input
-            v-model="notifyOnCompletion"
-            type="checkbox"
-            @change="toggleNotify(notifyOnCompletion)"
-          />
-          <span class="switch-slider" />
-        </label>
-      </div>
+      <SettingRow label="回复完成通知 (Response completions)" sub="当助手完成长任务的生成后发送系统桌面通知，适合耗时较长的推理任务。">
+        <SettingSwitch v-model="notifyOnCompletion" @change="toggleNotify(notifyOnCompletion)" />
+      </SettingRow>
     </div>
 
     <div class="divider" />
@@ -310,42 +301,20 @@ onBeforeUnmount(() => {
     <div class="section-block">
       <h3 class="pane-title">执行与安全策略 (Execution & Safety)</h3>
 
-      <div class="setting-row">
-        <div class="row-text">
-          <span class="setting-label">目标驱动（不限步数）</span>
-          <span class="row-sub">
-            打开后不再按步数熔断，跑到模型自己收手为止。兜底只剩打转保险丝与手动停止，长任务烧 Token 会更多。
-          </span>
-        </div>
-        <label class="switch-control">
-          <input v-model="unlimitedSteps" type="checkbox" @change="toggleUnlimitedSteps" />
-          <span class="switch-slider" />
-        </label>
-      </div>
+      <SettingRow label="目标驱动（不限步数）" sub="打开后不再按步数熔断，跑到模型自己收手为止。兜底只剩打转保险丝与手动停止，长任务烧 Token 会更多。">
+        <SettingSwitch v-model="unlimitedSteps" @change="toggleUnlimitedSteps" />
+      </SettingRow>
 
-      <div class="setting-row">
-        <div class="row-text">
-          <span class="setting-label">难度路由（按任务难度自动换模型）</span>
-          <span class="row-sub">
-            简单任务（短问答、无动作、无代码）自动切到下面指定的 flash 模型；复杂任务一律不降级。
-            判定是本地规则，不额外调用模型、不增加首字延迟；切换后的模型会显示在回复气泡上，首次请求失败会自动回落主模型。
-          </span>
-        </div>
-        <label class="switch-control">
-          <input v-model="routingEnabled" type="checkbox" @change="toggleRouting" />
-          <span class="switch-slider" />
-        </label>
-      </div>
+      <SettingRow label="难度路由（按任务难度自动换模型）" sub="简单任务（短问答、无动作、无代码）自动切到下面指定的 flash 模型；复杂任务一律不降级。 判定是本地规则，不额外调用模型、不增加首字延迟；切换后的模型会显示在回复气泡上，首次请求失败会自动回落主模型。">
+        <SettingSwitch v-model="routingEnabled" @change="toggleRouting" />
+      </SettingRow>
 
       <div v-if="routingEnabled" class="setting-row">
         <div class="row-text">
           <span class="setting-label">简单档未指定时自动挑 flash</span>
           <span class="row-sub">打开后，简单档留空也会自动选一个名字带 flash 的模型（与主模型相同时不切换）。</span>
         </div>
-        <label class="switch-control">
-          <input v-model="routingAutoFlash" type="checkbox" @change="toggleRoutingAutoFlash" />
-          <span class="switch-slider" />
-        </label>
+        <SettingSwitch v-model="routingAutoFlash" @change="toggleRoutingAutoFlash" />
       </div>
 
       <div v-if="routingEnabled" class="setting-row">
@@ -438,56 +407,17 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="setting-row">
-        <div class="row-text">
-          <span class="setting-label">自动同意常规审批 (Auto-approve routine approvals)</span>
-          <span class="row-sub">
-            开启后，工作区外写入、外部 MCP / CLI、键鼠操作等普通审批会自动同意；删 .git、删库、格式化磁盘等硬红线仍然必须你本人逐次确认。
-          </span>
-        </div>
-        <label class="switch-control">
-          <input
-            v-model="autoApproveSoft"
-            type="checkbox"
-            @change="toggleAutoApproveSoft(autoApproveSoft)"
-          />
-          <span class="switch-slider" />
-        </label>
-      </div>
+      <SettingRow label="自动同意常规审批 (Auto-approve routine approvals)" sub="开启后，工作区外写入、外部 MCP / CLI、键鼠操作等普通审批会自动同意；删 .git、删库、格式化磁盘等硬红线仍然必须你本人逐次确认。">
+        <SettingSwitch v-model="autoApproveSoft" @change="toggleAutoApproveSoft(autoApproveSoft)" />
+      </SettingRow>
 
-      <div class="setting-row">
-        <div class="row-text">
-          <span class="setting-label">后台动作复核 (LLM Action Review)</span>
-          <span class="row-sub">
-            开启后高风险动作会多一次模型复核，只收紧不放宽；失败默认要问，会产生额外请求。
-          </span>
-        </div>
-        <label class="switch-control">
-          <input
-            v-model="actionClassifierLlm"
-            type="checkbox"
-            @change="toggleActionClassifierLlm(actionClassifierLlm)"
-          />
-          <span class="switch-slider" />
-        </label>
-      </div>
+      <SettingRow label="后台动作复核 (LLM Action Review)" sub="开启后高风险动作会多一次模型复核，只收紧不放宽；失败默认要问，会产生额外请求。">
+        <SettingSwitch v-model="actionClassifierLlm" @change="toggleActionClassifierLlm(actionClassifierLlm)" />
+      </SettingRow>
 
-      <div class="setting-row">
-        <div class="row-text">
-          <span class="setting-label">注入二次确认 (Injection LLM Check)</span>
-          <span class="row-sub">
-            开启后可疑外部回包会多一次模型确认；高危规则命中直接告警，不花钱。
-          </span>
-        </div>
-        <label class="switch-control">
-          <input
-            v-model="injectionLlm"
-            type="checkbox"
-            @change="toggleInjectionLlm(injectionLlm)"
-          />
-          <span class="switch-slider" />
-        </label>
-      </div>
+      <SettingRow label="注入二次确认 (Injection LLM Check)" sub="开启后可疑外部回包会多一次模型确认；高危规则命中直接告警，不花钱。">
+        <SettingSwitch v-model="injectionLlm" @change="toggleInjectionLlm(injectionLlm)" />
+      </SettingRow>
 
       <div class="safety-redline">
         <strong>安全红线（任何等级都不能自动放行）</strong>
@@ -497,22 +427,9 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <div class="setting-row">
-        <div class="row-text">
-          <span class="setting-label">只读复查模式 (Read-Only Review)</span>
-          <span class="row-sub">
-            打开后模型只能读取与搜索文件，看不到写入与执行命令的工具，适合代码 review、全仓巡检。修代码前记得关掉。
-          </span>
-        </div>
-        <label class="switch-control">
-          <input
-            v-model="readOnlyReview"
-            type="checkbox"
-            @change="toggleReadOnly(readOnlyReview)"
-          />
-          <span class="switch-slider" />
-        </label>
-      </div>
+      <SettingRow label="只读复查模式 (Read-Only Review)" sub="打开后模型只能读取与搜索文件，看不到写入与执行命令的工具，适合代码 review、全仓巡检。修代码前记得关掉。">
+        <SettingSwitch v-model="readOnlyReview" @change="toggleReadOnly(readOnlyReview)" />
+      </SettingRow>
     </div>
   </section>
 </template>
@@ -648,159 +565,9 @@ onBeforeUnmount(() => {
   font-size: 12px;
   padding: 4px 10px;
 }
-.submodal-input:focus {
-  border-color: var(--primary);
-  outline: none;
-}
-
-.submodal-input {
-  width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  color: var(--text);
-  box-sizing: border-box;
-}
-
-.content-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.pane-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.section-block {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.divider {
-  height: 1px;
-  background: var(--border);
-  margin: 6px 0;
-}
-
-.setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.setting-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-.row-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.row-sub {
-  font-size: 12px;
-  color: var(--text-subtle);
-}
 
 /* Switch 开关 */
-.switch-control {
-  position: relative;
-  display: inline-block;
-  width: 36px;
-  height: 20px;
-  cursor: pointer;
-}
-
-.switch-control input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.switch-control input:checked + .switch-slider {
-  background: var(--accent);
-}
-
-.switch-control input:checked + .switch-slider:before {
-  transform: translateX(16px);
-}
 
 /* 通用开关 Switch 样式 */
-.switch-control {
-  position: relative;
-  display: inline-block;
-  width: 36px;
-  height: 20px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
 
-.switch-control input:checked + .switch-slider {
-  background: var(--success);
-}
-
-.switch-control input:checked + .switch-slider::before {
-  transform: translateX(16px);
-}
-
-.switch-slider {
-  position: absolute;
-  inset: 0;
-  background: var(--border-strong);
-  border-radius: 20px;
-  transition: 0.2s;
-}
-
-.switch-slider:before {
-  position: absolute;
-  content: '';
-  height: 14px;
-  width: 14px;
-  left: 3px;
-  bottom: 3px;
-  background: white;
-  border-radius: 50%;
-  transition: 0.2s;
-}
-
-.switch-slider {
-  position: absolute;
-  inset: 0;
-  background: var(--border-strong);
-  border-radius: 20px;
-  transition: all 0.2s ease;
-}
-
-.switch-slider::before {
-  position: absolute;
-  content: '';
-  height: 14px;
-  width: 14px;
-  left: 3px;
-  bottom: 3px;
-  background: #ffffff;
-  border-radius: 50%;
-  transition: all 0.2s ease;
-}
-
-.select-control {
-  padding: 6px 12px;
-  font-size: 12.5px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  color: var(--text);
-  outline: none;
-}
 </style>

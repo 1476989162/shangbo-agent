@@ -1386,12 +1386,6 @@ async function copy(): Promise<void> {
   flex-shrink: 0;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .live-working-icon {
   font-size: 14px;
   line-height: 1;

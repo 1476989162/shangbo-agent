@@ -46,6 +46,15 @@ const filteredGroups = computed(() => {
 
 const hasProvidersConfigured = computed(() => store.usableProviders.length > 0)
 
+/**
+ * 手风琴判定：左侧项目树默认全折叠，同一时刻只展开一个分组。
+ * 搜索时不折叠——命中结果要能直接看到。
+ */
+function isExpanded(key: string): boolean {
+  if (searchQuery.value.trim()) return true
+  return store.isProjectExpanded(key)
+}
+
 async function confirmDelete(id: string): Promise<void> {
   await store.removeConversation(id)
   pendingDeleteId.value = null
@@ -220,7 +229,7 @@ function openTab(tab: string): void {
           <div class="header-left">
             <svg
               class="chevron"
-              :class="{ collapsed: store.collapsedProjects[group.key] }"
+              :class="{ collapsed: !isExpanded(group.key) }"
               width="12"
               height="12"
               viewBox="0 0 16 16"
@@ -245,7 +254,7 @@ function openTab(tab: string): void {
         </div>
 
         <!-- 项目下的会话列表 -->
-        <div v-show="!store.collapsedProjects[group.key]" class="group-conversations">
+        <div v-show="isExpanded(group.key)" class="group-conversations">
           <div
             v-for="conv in group.conversations"
             :key="conv.id"

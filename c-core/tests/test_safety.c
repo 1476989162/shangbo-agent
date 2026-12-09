@@ -252,8 +252,15 @@ TEST_CASE(test_cross_workspace_recursive_wipe) {
     char ws[4096], outside[4096], cmd[8192];
     test_make_dirs(ws, sizeof(ws), outside, sizeof(outside));
     memset(&ctx, 0, sizeof(ctx));
-    strncpy(ctx.working_directory, ws, sizeof(ctx.working_directory) - 1);
+    snprintf(ctx.working_directory, sizeof(ctx.working_directory), "%.*s", (int)sizeof(ctx.working_directory) - 1, ws);
     ctx.autonomy = AUTONOMY_BALANCED;
+
+    /* 工作区根目录本身 + 递归删除 → blocked */
+    snprintf(cmd, sizeof(cmd), "rmdir /s /q %s", ws);
+    SafetyVerdict w_root = audit_tool_call("run_command", NULL, cmd, &ctx);
+    ASSERT_TRUE(w_root.tier == SAFETY_TIER_BLOCKED);
+    SafetyVerdict w_dot = audit_tool_call("run_command", NULL, "rm -rf .", &ctx);
+    ASSERT_TRUE(w_dot.tier == SAFETY_TIER_BLOCKED);
 
     /* 区外真实目录 + 递归标志 → hard */
     snprintf(cmd, sizeof(cmd), "rd /s /q %s", outside);
@@ -314,7 +321,7 @@ TEST_CASE(test_multi_patch_file_classification) {
     char ws[4096], outside[4096];
     test_make_dirs(ws, sizeof(ws), outside, sizeof(outside));
     memset(&ctx, 0, sizeof(ctx));
-    strncpy(ctx.working_directory, ws, sizeof(ctx.working_directory) - 1);
+    snprintf(ctx.working_directory, sizeof(ctx.working_directory), "%.*s", (int)sizeof(ctx.working_directory) - 1, ws);
     ctx.autonomy = AUTONOMY_BALANCED;
     char target[8192];
 

@@ -975,11 +975,7 @@ onMounted(() => {
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
+
 .viewer-error {
   padding: 12px;
   color: var(--danger, #f43f5e);
@@ -1557,8 +1553,5 @@ onMounted(() => {
   border-radius: 6px;
   color: var(--text-muted);
 }
-.btn-icon:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
+
 </style>

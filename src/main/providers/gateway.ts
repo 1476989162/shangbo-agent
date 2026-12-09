@@ -216,6 +216,7 @@ export function isMagpieProxyUrl(baseUrl: string | undefined): boolean {
  * 返回非空字符串即错配，调用方应直接报错、不发请求。
  */
 export function magpieProtocolMismatchHint(provider: Pick<Provider, 'baseUrl' | 'kind' | 'name'>): string | null {
+  if (provider.kind === 'local-cli') return null
   if (!isMagpieProxyUrl(provider.baseUrl)) return null
   if (provider.kind === 'openai-compatible') return null
   const want = provider.kind === 'anthropic' ? '/v1/messages' : '/responses'
@@ -272,7 +273,7 @@ export async function* streamWithFallback(
     failures.length > 1 ? `${tail}\n此前的尝试：\n${failures.slice(0, -1).join('\n')}` : tail
 
   for (const provider of candidates) {
-    const apiKey = getApiKey(provider.id)
+    const apiKey = provider.kind === 'local-cli' ? 'local-cli' : getApiKey(provider.id)
     if (!apiKey) {
       failures.push(`${provider.name}：未配置 API Key`)
       lastFailureReason = '未配置 API Key'
@@ -491,7 +492,8 @@ function isRateLimitError(error: unknown): boolean {
 export async function probeProvider(provider: Provider): Promise<{ latencyMs: number; models: number }> {
   const mismatchHint = magpieProtocolMismatchHint(provider)
   if (mismatchHint) throw new Error(mismatchHint)
-  const apiKey = getApiKey(provider.id)
+  // 本地 CLI 没有 API Key，探测即「列出本机已安装的 CLI」，不能按缺密钥拦掉
+  const apiKey = provider.kind === 'local-cli' ? 'local-cli' : getApiKey(provider.id)
   if (!apiKey) throw new Error('尚未配置 API Key')
 
   const controller = new AbortController()

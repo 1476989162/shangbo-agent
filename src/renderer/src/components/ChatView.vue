@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Message } from '@shared/types'
 import { useChatStore } from '../stores/chat'
 import { useViewerStore } from '../stores/viewer'
@@ -23,7 +23,16 @@ const viewer = useViewerStore()
 const composerRef = ref<ComposerPanelExpose | null>(null)
 
 const scrollEl = ref<HTMLElement | null>(null)
+const columnEl = ref<HTMLElement | null>(null)
 const pinnedToBottom = ref(true)
+/**
+ * 打开话题后的「钉底」标记：消息是异步拉取的，图片、代码块渲染后还会继续撑高，
+ * 只在切换瞬间滚一次必然停在半路。钉底期间内容一长高就滚到底，
+ * 直到用户主动上滚（滚轮/上翻键/向下拖屏）才解除。
+ */
+const followBottom = ref(false)
+let columnObserver: ResizeObserver | null = null
+let touchStartY = 0
 
 /** 导出结果的一行临时提示，几秒后自动消失。 */
 const exportHint = ref<string | null>(null)
@@ -40,6 +49,8 @@ const visiblePath = computed(() =>
 )
 
 async function loadEarlierMessages(): Promise<void> {
+  // 用户要看更早的消息，先解除钉底，否则内容一变高就被拉回底部
+  followBottom.value = false
   const el = scrollEl.value
   const prevHeight = el?.scrollHeight ?? 0
   const prevTop = el?.scrollTop ?? 0
@@ -91,6 +102,8 @@ function onScroll(): void {
   if (smoothScrolling) return
   const element = scrollEl.value
   if (!element) return
+  // 钉底期间内容长高也会触发 scroll，不能据此判定用户离开了底部
+  if (followBottom.value) return
   pinnedToBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight < 90
 }
 
@@ -150,6 +163,40 @@ function scrollToBottomAfterLayout(twoFrames = false): void {
   })
 }
 
+/** 进入钉底：切话题、新建会话时调用，内容异步渲染完也会跟到底。 */
+function pinToBottom(): void {
+  followBottom.value = true
+  pinnedToBottom.value = true
+  cancelPendingScroll()
+  scrollToBottomAfterLayout(true)
+}
+
+/** 用户主动上滚时解除钉底，交还给常规的「贴底才跟随」逻辑。 */
+function onUserScrollIntent(event: Event): void {
+  if (!followBottom.value) return
+  if (event.type === 'wheel') {
+    if ((event as WheelEvent).deltaY >= 0) return
+  } else if (event.type === 'keydown') {
+    const key = (event as KeyboardEvent).key
+    if (key !== 'ArrowUp' && key !== 'PageUp' && key !== 'Home') return
+  }
+  followBottom.value = false
+  const element = scrollEl.value
+  if (element) {
+    pinnedToBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight < 90
+  }
+}
+
+function onTouchStart(event: TouchEvent): void {
+  touchStartY = event.touches[0]?.clientY ?? 0
+}
+
+function onTouchMove(event: TouchEvent): void {
+  // 手指向下拖 = 内容上滚 = 用户想看更早的消息
+  const y = event.touches[0]?.clientY ?? 0
+  if (y - touchStartY > 6) onUserScrollIntent(event)
+}
+
 watch([contentTick, () => path.value.length], () => {
   if (!pinnedToBottom.value) return
   scrollToBottomAfterLayout(false)
@@ -159,9 +206,7 @@ watch(
   () => store.activeConversationId,
   () => {
     visibleLimit.value = INITIAL_VISIBLE_MESSAGES
-    pinnedToBottom.value = true
-    cancelPendingScroll()
-    scrollToBottomAfterLayout(true)
+    pinToBottom()
   }
 )
 
@@ -185,9 +230,19 @@ async function exportConversation(): Promise<void> {
   exportTimer = setTimeout(() => (exportHint.value = null), 4000)
 }
 
+onMounted(() => {
+  if (!columnEl.value) return
+  columnObserver = new ResizeObserver(() => {
+    if (followBottom.value) scrollToBottomAfterLayout(false)
+  })
+  columnObserver.observe(columnEl.value)
+})
+
 onBeforeUnmount(() => {
   if (exportTimer) clearTimeout(exportTimer)
   cancelPendingScroll()
+  columnObserver?.disconnect()
+  columnObserver = null
 })
 
 /** 项目目录按钮上显示的短名：取路径最后一段，未绑定时提示选择。 */
@@ -341,8 +396,16 @@ const capabilities = [
     </header>
 
     <!-- 主内容滚动区域 -->
-    <div ref="scrollEl" class="chat-scroll" @scroll="onScroll">
-      <div class="chat-column">
+    <div
+      ref="scrollEl"
+      class="chat-scroll"
+      @scroll="onScroll"
+      @wheel="onUserScrollIntent"
+      @touchstart="onTouchStart"
+      @touchmove="onTouchMove"
+      @keydown="onUserScrollIntent"
+    >
+      <div ref="columnEl" class="chat-column">
         <!-- 欢迎仪表盘 (对话为空时展示) -->
         <section v-if="path.length === 0" class="dashboard-welcome">
           <div class="welcome-hero">
@@ -544,11 +607,6 @@ const capabilities = [
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   transition: all 0.12s ease;
-}
-
-.btn-icon:hover {
-  background: var(--surface-hover);
-  color: var(--text);
 }
 
 .breadcrumb {

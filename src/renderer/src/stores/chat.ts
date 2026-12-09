@@ -203,7 +203,11 @@ export const useChatStore = defineStore('chat', () => {
     injectionLlm.value = value
     await window.shangbo.settings.set('agent.safety.injectionLlm', value)
   }
-  const collapsedProjects = ref<Record<string, boolean>>({})
+  /**
+   * 左侧项目树按手风琴工作：默认全部折叠，同一时刻最多展开一个分组。
+   * 这里只存「当前展开分组的 key」，null 即全折叠（初始态）。
+   */
+  const expandedProjectKey = ref<string | null>(null)
 
   // 思考强度 (Effort)
   const effortLevel = ref<EffortLevel>('high')
@@ -337,6 +341,7 @@ export const useChatStore = defineStore('chat', () => {
     }
 
     path.reverse()
+    if (path.length === messages.value.length) return path
 
     // 排队中的消息已经落库，但主进程还没为它创建助手节点——
     // 因此 activeLeafId 仍指向上一个助手消息，回溯时看不到它们。
@@ -406,7 +411,12 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function toggleProjectCollapse(key: string): void {
-    collapsedProjects.value[key] = !collapsedProjects.value[key]
+    // 点的是已展开的那个 -> 收起（回到全折叠）；否则展开它并自动收起其它分组。
+    expandedProjectKey.value = expandedProjectKey.value === key ? null : key
+  }
+
+  function isProjectExpanded(key: string): boolean {
+    return expandedProjectKey.value === key
   }
 
   const projectGroups = computed<ProjectGroup[]>(() => {
@@ -443,6 +453,15 @@ export const useChatStore = defineStore('chat', () => {
       return bTime - aTime
     })
     return groups
+  })
+
+  /** 兼容读法：collapsedProjects[key] 为 true 表示该分组处于折叠态（除当前展开的那个之外都是）。 */
+  const collapsedProjects = computed<Record<string, boolean>>(() => {
+    const flags: Record<string, boolean> = {}
+    for (const group of projectGroups.value) {
+      flags[group.key] = expandedProjectKey.value !== group.key
+    }
+    return flags
   })
 
   const recentSessions = computed(() => {
@@ -909,6 +928,10 @@ export const useChatStore = defineStore('chat', () => {
       mode: options?.mode ?? null
     })
     conversations.value.unshift(conversation)
+    // 新会话得看得见：直接把它的分组展开（手风琴下同时收起其它分组）
+    expandedProjectKey.value = conversation.workingDir?.trim()
+      ? conversation.workingDir.trim().toLowerCase()
+      : '__general__'
     await openConversation(conversation.id)
     return conversation
   }
@@ -1262,7 +1285,9 @@ export const useChatStore = defineStore('chat', () => {
     setActionClassifierLlm,
     injectionLlm,
     setInjectionLlm,
+    expandedProjectKey,
     collapsedProjects,
+    isProjectExpanded,
     effortLevel,
     agentMode,
     setAgentMode,

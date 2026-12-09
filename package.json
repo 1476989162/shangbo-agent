@@ -33,6 +33,7 @@
     "better-sqlite3": "^13.0.3",
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.11",
+    "koffi": "^3.4.1",
     "qrcode-generator": "^2.0.4",
     "ws": "^8.22.0",
     "zod": "^4.6.5"

@@ -38,6 +38,7 @@
       "!!**/android",
       "!!**/c-core",
       "!!**/.box-agent-scratch",
+      "!!shangbo-agent-optimized-v3",
       "!!**/node_modules",
       "!!**/*.vue"
     ]

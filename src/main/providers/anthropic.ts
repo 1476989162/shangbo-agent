@@ -1,4 +1,5 @@
 import { ProviderHttpError, readSse } from './sse'
+import { fetchProviderModels, joinUrl, readErrorBody } from './http'
 import {
   textOf,
   withAgentHeaders,
@@ -25,10 +26,6 @@ interface ToolUseAccumulator {
   id: string
   name: string
   json: string
-}
-
-function joinUrl(baseUrl: string, path: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}${path}`
 }
 
 function parseDataUrl(dataUrl: string): { mimeType: string; data: string } {
@@ -120,14 +117,6 @@ function toAnthropicMessages(messages: LLMMessage[]): AnthropicMessage[] {
   }
 
   return out
-}
-
-async function readErrorBody(response: Response): Promise<string> {
-  try {
-    return await response.text()
-  } catch {
-    return '<无法读取响应体>'
-  }
 }
 
 const CACHE_CONTROL = { type: 'ephemeral' } as const
@@ -306,23 +295,11 @@ export const anthropicAdapter: ProviderAdapter = {
   },
 
   async listModels(context: ProviderContext): Promise<string[]> {
-    const response = await fetch(joinUrl(context.baseUrl, '/v1/models'), {
-      headers: {
-        'x-api-key': context.apiKey,
-        'anthropic-version': ANTHROPIC_VERSION,
-        ...withAgentHeaders(context.headers)
-      },
-      signal: context.signal
-    })
-    if (!response.ok) {
-      throw new ProviderHttpError(
-        response.status,
-        await readErrorBody(response),
-        'Anthropic',
-        response.headers.get('retry-after')
-      )
-    }
-    const payload = (await response.json()) as { data?: { id: string }[] }
-    return (payload.data ?? []).map((item) => item.id).sort()
+    return fetchProviderModels(
+      joinUrl(context.baseUrl, '/v1/models'),
+      { 'x-api-key': context.apiKey, 'anthropic-version': ANTHROPIC_VERSION },
+      context,
+      'Anthropic'
+    )
   }
 }

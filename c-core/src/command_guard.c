@@ -100,7 +100,7 @@ CommandSegments split_command_segments(const char *raw_command) {
             buf[b_idx] = '\0';
             trim_inplace(buf);
             if (buf[0] && res.count < MAX_COMMAND_SEGMENTS) {
-                strncpy(res.segments[res.count++], buf, MAX_SEGMENT_LEN - 1);
+                snprintf(res.segments[res.count++], MAX_SEGMENT_LEN, "%s", buf);
             }
             b_idx = 0;
             i++; /* skip second operator char */
@@ -120,7 +120,7 @@ CommandSegments split_command_segments(const char *raw_command) {
             buf[b_idx] = '\0';
             trim_inplace(buf);
             if (buf[0] && res.count < MAX_COMMAND_SEGMENTS) {
-                strncpy(res.segments[res.count++], buf, MAX_SEGMENT_LEN - 1);
+                snprintf(res.segments[res.count++], MAX_SEGMENT_LEN, "%s", buf);
             }
             b_idx = 0;
             continue;
@@ -134,7 +134,7 @@ CommandSegments split_command_segments(const char *raw_command) {
     buf[b_idx] = '\0';
     trim_inplace(buf);
     if (buf[0] && res.count < MAX_COMMAND_SEGMENTS) {
-        strncpy(res.segments[res.count++], buf, MAX_SEGMENT_LEN - 1);
+        snprintf(res.segments[res.count++], MAX_SEGMENT_LEN, "%s", buf);
     }
 
     return res;

@@ -27,7 +27,9 @@ export function resolveModelContextLimit(modelName: string): number {
     model.includes('qwen-long') ||
     model.includes('glm-4-long') ||
     model.includes('gemini-1.5') ||
-    model.includes('gemini-2')
+    model.includes('gemini-2') ||
+    model.includes('subq') ||
+    model.includes('savant')
   ) {
     return 1_000_000
   }

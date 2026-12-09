@@ -244,7 +244,7 @@ export interface ConversationState {
 /* 模型供应商                                                          */
 /* ------------------------------------------------------------------ */
 
-export type ProviderKind = 'openai-compatible' | 'openai-responses' | 'anthropic'
+export type ProviderKind = 'openai-compatible' | 'openai-responses' | 'anthropic' | 'local-cli'
 
 export interface Provider {
   id: string

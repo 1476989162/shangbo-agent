@@ -237,6 +237,7 @@ watch(usageDays, () => {
           <option :value="128000">128,000 tokens (大型项目工程)</option>
           <option :value="200000">200,000 tokens (Claude 原生满血)</option>
           <option :value="1000000">1,000,000 tokens (1M 极限长文本)</option>
+          <option :value="4000000">4,000,000 tokens (4M 超长上下文)</option>
         </select>
       </div>
       <div class="setting-row">
@@ -260,74 +261,6 @@ watch(usageDays, () => {
 </template>
 
 <style scoped>
-.content-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.pane-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.section-block {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.setting-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-.row-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.row-sub {
-  font-size: 12px;
-  color: var(--text-subtle);
-}
-
-.select-control {
-  padding: 6px 12px;
-  font-size: 12.5px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  color: var(--text);
-  outline: none;
-}
-
-.submodal-input {
-  width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  color: var(--text);
-  box-sizing: border-box;
-}
-
-.submodal-input:focus {
-  border-color: var(--primary);
-  outline: none;
-}
 
 .usage-head {
   display: flex;

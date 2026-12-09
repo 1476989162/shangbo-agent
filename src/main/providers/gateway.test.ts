@@ -647,3 +647,33 @@ describe('magpieProtocolMismatchHint（Magpie 404 根因防护）', () => {
     expect(storeMocks.adapterFor).not.toHaveBeenCalled()
   })
 })
+
+describe('streamWithFallback local-cli', () => {
+  it('本地 CLI 没有密钥也进候选，不被「未配置 API Key」拦下', async () => {
+    const localCli: Provider = {
+      ...makeProvider('cli', '本地 CLI Agent'),
+      kind: 'local-cli',
+      baseUrl: '',
+      models: ['claude']
+    }
+    storeMocks.routingOrder.mockReturnValue([localCli])
+    storeMocks.getApiKey.mockReturnValue(null)
+    const seen: string[] = []
+    storeMocks.adapterFor.mockReturnValue(
+      makeAdapter(async function* (req: CompletionRequest) {
+        seen.push(req.model)
+        yield { type: 'text', text: 'ok' }
+        yield { type: 'stop', reason: 'stop' }
+      })
+    )
+
+    const events = await drain(
+      streamWithFallback({ ...request, model: 'claude' }, new AbortController().signal)
+    )
+
+    expect(seen).toEqual(['claude'])
+    expect(events).toEqual([{ type: 'text', text: 'ok' }, { type: 'stop', reason: 'stop' }])
+    // 关键：本地 CLI 不可取密钥，因此根本不应去查密钥环
+    expect(storeMocks.getApiKey).not.toHaveBeenCalled()
+  })
+})

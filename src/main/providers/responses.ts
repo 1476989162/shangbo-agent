@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { ProviderHttpError, readSse } from './sse'
+import { fetchProviderModels, joinUrl, parseJsonArgs, readErrorBody } from './http'
 import {
   textOf,
   withAgentHeaders,
@@ -22,23 +23,9 @@ interface ToolCallState {
   args: string
 }
 
-function joinUrl(baseUrl: string, path: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}${path}`
-}
-
 export function responsesUrl(baseUrl: string): string {
   const clean = baseUrl.replace(/\/+$/, '')
   return clean.endsWith('/responses') ? clean : `${clean}/responses`
-}
-
-function parseArgs(raw: string): unknown {
-  const trimmed = raw.trim()
-  if (!trimmed) return {}
-  try {
-    return JSON.parse(trimmed)
-  } catch {
-    return { __raw: trimmed }
-  }
 }
 
 /**
@@ -198,14 +185,6 @@ export function toResponsesInput(messages: LLMMessage[]): Record<string, unknown
   return input
 }
 
-async function readErrorBody(response: Response): Promise<string> {
-  try {
-    return await response.text()
-  } catch {
-    return '<无法读取响应体>'
-  }
-}
-
 export const openAiResponsesAdapter: ProviderAdapter = {
   kind: 'openai-responses',
 
@@ -280,7 +259,7 @@ export const openAiResponsesAdapter: ProviderAdapter = {
             type: 'tool_use',
             id: item.call_id || item.id || `call_${randomUUID()}`,
             name: item.name,
-            input: parseArgs(item.arguments || '')
+            input: parseJsonArgs(item.arguments || '')
           }
         }
       }
@@ -496,7 +475,7 @@ export const openAiResponsesAdapter: ProviderAdapter = {
         type: 'tool_use',
         id: acc.id || `call_${randomUUID()}`,
         name: acc.name,
-        input: parseArgs(acc.args)
+        input: parseJsonArgs(acc.args)
       }
     }
 
@@ -505,24 +484,12 @@ export const openAiResponsesAdapter: ProviderAdapter = {
   },
 
   async listModels(context: ProviderContext): Promise<string[]> {
-    // 获取模型列表时，baseUrl 若含有 /responses 路径则去除后访问 /models
     const cleanBase = context.baseUrl.replace(/\/responses\/?$/, '')
-    const response = await fetch(joinUrl(cleanBase, '/models'), {
-      headers: {
-        authorization: `Bearer ${context.apiKey}`,
-        ...withAgentHeaders(context.headers)
-      },
-      signal: context.signal
-    })
-    if (!response.ok) {
-      throw new ProviderHttpError(
-        response.status,
-        await readErrorBody(response),
-        'OpenAI Responses 接口',
-        response.headers.get('retry-after')
-      )
-    }
-    const payload = (await response.json()) as { data?: { id: string }[] }
-    return (payload.data ?? []).map((item) => item.id).sort()
+    return fetchProviderModels(
+      joinUrl(cleanBase, '/models'),
+      { authorization: `Bearer ${context.apiKey}` },
+      context,
+      'OpenAI Responses 接口'
+    )
   }
 }

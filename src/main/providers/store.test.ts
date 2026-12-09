@@ -137,3 +137,24 @@ describe('ensureDefaultProviders + healMagpieModels', () => {
     expect(listProviders().find((p) => p.name === 'DeepSeek')!.models).toEqual(['deepseek-chat'])
   })
 })
+
+describe('本地 CLI Agent 种子', () => {
+  it('首次种子即带四家本地 CLI，默认关闭且无网络端点', async () => {
+    const { ensureDefaultProviders, listProviders, LOCAL_CLI_MODELS } = await loadStore()
+    ensureDefaultProviders()
+    const localCli = listProviders().find((p) => p.kind === 'local-cli')
+    expect(localCli).toBeTruthy()
+    expect(localCli!.enabled).toBe(false)
+    expect(localCli!.baseUrl).toBe('')
+    expect(localCli!.models).toEqual(expect.arrayContaining(LOCAL_CLI_MODELS))
+  })
+
+  it('老库已种子化后由 heal 补齐，且不重复塞入', async () => {
+    const { getDb } = await import('../db/index')
+    const { healLocalCliProvider, listProviders } = await loadStore()
+    getDb().prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('providers.seeded', 'true')
+    healLocalCliProvider()
+    healLocalCliProvider()
+    expect(listProviders().filter((p) => p.kind === 'local-cli').length).toBe(1)
+  })
+})

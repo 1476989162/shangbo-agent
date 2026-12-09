@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SettingSwitch from '../ui/SettingSwitch.vue'
+import SettingRow from '../ui/SettingRow.vue'
 import { onMounted, ref } from 'vue'
 import { useChatStore } from '../../stores/chat'
 
@@ -347,41 +349,16 @@ onMounted(async () => {
             <h3 class="pane-title">许愿模式</h3>
             <p class="row-sub">作用于普通会话；自主任务始终以许愿模式运行。</p>
           </div>
-          <label class="switch-control">
-            <input v-model="wishEnabled" type="checkbox" @change="saveWishSettings" />
-            <span class="switch-slider" />
-          </label>
+          <SettingSwitch v-model="wishEnabled" @change="saveWishSettings" />
         </div>
 
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="setting-label">工作区内免审批</span>
-            <span class="row-sub">
-              读写与命令只在当前项目目录内自动放行；工作区外、密钥库、数据库与不可逆系统操作仍会被拦截。
-            </span>
-          </div>
-          <label class="switch-control">
-            <input
-              v-model="wishAutoApproveWorkspace"
-              type="checkbox"
-              @change="saveWishSettings"
-            />
-            <span class="switch-slider" />
-          </label>
-        </div>
+        <SettingRow label="工作区内免审批" sub="读写与命令只在当前项目目录内自动放行；工作区外、密钥库、数据库与不可逆系统操作仍会被拦截。">
+        <SettingSwitch v-model="wishAutoApproveWorkspace" @change="saveWishSettings" />
+      </SettingRow>
 
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="setting-label">允许调用 MCP</span>
-            <span class="row-sub">
-              许愿模式可直接使用已启用的外部 MCP 服务（浏览器自动化、抓网页、检索文档、记忆库等）；关闭后回到“只用本地工作区工具”。
-            </span>
-          </div>
-          <label class="switch-control">
-            <input v-model="wishAllowMcp" type="checkbox" @change="saveWishSettings" />
-            <span class="switch-slider" />
-          </label>
-        </div>
+        <SettingRow label="允许调用 MCP" sub="许愿模式可直接使用已启用的外部 MCP 服务（浏览器自动化、抓网页、检索文档、记忆库等）；关闭后回到“只用本地工作区工具”。">
+        <SettingSwitch v-model="wishAllowMcp" @change="saveWishSettings" />
+      </SettingRow>
 
         <div v-if="wishAllowMcp" class="setting-row">
           <div class="row-text">
@@ -411,27 +388,13 @@ onMounted(async () => {
           </label>
         </div>
 
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="setting-label">自动验收</span>
-            <span class="row-sub">任务完成后由主进程执行验收命令；失败自动带着错误继续修复。</span>
-          </div>
-          <label class="switch-control">
-            <input v-model="wishAutoVerify" type="checkbox" @change="saveWishSettings" />
-            <span class="switch-slider" />
-          </label>
-        </div>
+        <SettingRow label="自动验收" sub="任务完成后由主进程执行验收命令；失败自动带着错误继续修复。">
+        <SettingSwitch v-model="wishAutoVerify" @change="saveWishSettings" />
+      </SettingRow>
 
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="setting-label">经验进化</span>
-            <span class="row-sub">通过验收的任务沉淀为项目经验，后续同类任务自动注入。</span>
-          </div>
-          <label class="switch-control">
-            <input v-model="wishEvolve" type="checkbox" @change="saveWishSettings" />
-            <span class="switch-slider" />
-          </label>
-        </div>
+        <SettingRow label="经验进化" sub="通过验收的任务沉淀为项目经验，后续同类任务自动注入。">
+        <SettingSwitch v-model="wishEvolve" @change="saveWishSettings" />
+      </SettingRow>
 
         <div class="wish-field-grid">
           <label class="wish-field">
@@ -489,14 +452,7 @@ onMounted(async () => {
               应用常驻托盘后按计划执行。关闭窗口不会停止任务；可在托盘或这里一键暂停。
             </p>
           </div>
-          <label class="switch-control">
-            <input
-              v-model="autonomousEnabled"
-              type="checkbox"
-              @change="toggleAutonomousEnabled"
-            />
-            <span class="switch-slider" />
-          </label>
+          <SettingSwitch v-model="autonomousEnabled" @change="toggleAutonomousEnabled" />
         </div>
 
         <p v-if="!autonomousEnabled" class="wish-autonomy-hint">
@@ -744,345 +700,11 @@ onMounted(async () => {
 
 <style scoped>
 
-.content-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-
-.pane-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-
-.section-block {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-
-.divider {
-  height: 1px;
-  background: var(--border);
-  margin: 6px 0;
-}
-
-
-.setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-
-.setting-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-
-.row-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-
-.row-sub {
-  font-size: 12px;
-  color: var(--text-subtle);
-}
-
-
-.select-control {
-  padding: 6px 12px;
-  font-size: 12.5px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  color: var(--text);
-  outline: none;
-}
-
-.switch-control {
-  position: relative;
-  display: inline-block;
-  width: 36px;
-  height: 20px;
-  cursor: pointer;
-}
-
-
-.switch-control input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-
-.switch-slider {
-  position: absolute;
-  inset: 0;
-  background: var(--border-strong);
-  border-radius: 20px;
-  transition: 0.2s;
-}
-
-
-.switch-slider:before {
-  position: absolute;
-  content: '';
-  height: 14px;
-  width: 14px;
-  left: 3px;
-  bottom: 3px;
-  background: white;
-  border-radius: 50%;
-  transition: 0.2s;
-}
-
-
-.switch-control input:checked + .switch-slider {
-  background: var(--accent);
-}
-
-
-.switch-control input:checked + .switch-slider:before {
-  transform: translateX(16px);
-}
-
-
-.field-label {
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.info-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  padding: 12px;
-  background: var(--surface);
-  border-radius: var(--radius);
-  font-size: 12.5px;
-}
-
-
-.info-item {
-  display: flex;
-  gap: 6px;
-}
-
-
-.info-k {
-  color: var(--text-muted);
-}
-
-
-.servers-subtle {
-  margin: 3px 0 0;
-  font-size: 11.5px;
-  color: var(--text-subtle);
-}
-
-
-.submodal-spacer {
-  flex: 1;
-}
-
-.switch-control {
-  position: relative;
-  display: inline-block;
-  width: 36px;
-  height: 20px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-
-
-.switch-control input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-
-.switch-slider {
-  position: absolute;
-  inset: 0;
-  background: var(--border-strong);
-  border-radius: 20px;
-  transition: all 0.2s ease;
-}
-
-
-.switch-slider::before {
-  position: absolute;
-  content: '';
-  height: 14px;
-  width: 14px;
-  left: 3px;
-  bottom: 3px;
-  background: #ffffff;
-  border-radius: 50%;
-  transition: all 0.2s ease;
-}
-
-
-.switch-control input:checked + .switch-slider {
-  background: var(--success);
-}
-
-
-.switch-control input:checked + .switch-slider::before {
-  transform: translateX(16px);
-}
-
-.submodal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(2px);
-  z-index: 1100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-
-.submodal-card {
-  width: 480px;
-  max-width: 90vw;
-  background: var(--bg-elevated, #ffffff);
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  padding: 20px 22px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25);
-  animation: popupSlideUp 0.15s ease-out;
-}
-
-
-.submodal-wide {
-  width: 580px;
-}
-
-
-.submodal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-
-.submodal-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--text);
-  margin: 0;
-}
-
-
-.btn-submodal-close {
-  background: none;
-  border: none;
-  font-size: 20px;
-  cursor: pointer;
-  color: var(--text-muted);
-  line-height: 1;
-}
-
-
-.btn-submodal-close:hover {
-  color: var(--text);
-}
-
-
-.submodal-tip {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin: 0 0 14px 0;
-  line-height: 1.45;
-}
-
-
-.submodal-textarea {
-  width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: 12.5px;
-  color: var(--text);
-  resize: vertical;
-  font-family: inherit;
-  margin-bottom: 16px;
-  box-sizing: border-box;
-}
-
-
-.submodal-textarea:focus,
-
-.submodal-input:focus {
-  border-color: var(--primary);
-  outline: none;
-}
-
-
-.submodal-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-
-.submodal-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-
-.field-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-
-.submodal-input {
-  width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  color: var(--text);
-  box-sizing: border-box;
-}
-
-
-.submodal-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
 .wish-pane,
 
 .lessons-pane {
   gap: 18px;
 }
-
 
 .wish-hero {
   position: relative;
@@ -1099,7 +721,6 @@ onMounted(async () => {
     linear-gradient(135deg, color-mix(in srgb, var(--accent) 11%, transparent), rgba(247, 247, 248, 0.4));
 }
 
-
 .lessons-hero {
   border-color: rgba(16, 185, 129, 0.24);
   background:
@@ -1107,12 +728,10 @@ onMounted(async () => {
     linear-gradient(135deg, rgba(16, 185, 129, 0.09), rgba(247, 247, 248, 0.4));
 }
 
-
 .wish-hero-copy {
   position: relative;
   z-index: 1;
 }
-
 
 .wish-kicker {
   display: block;
@@ -1124,11 +743,9 @@ onMounted(async () => {
   letter-spacing: 1.5px;
 }
 
-
 .lessons-hero .wish-kicker {
   color: var(--success);
 }
-
 
 .wish-hero h2 {
   margin: 0;
@@ -1138,7 +755,6 @@ onMounted(async () => {
   letter-spacing: -0.4px;
 }
 
-
 .wish-hero p {
   max-width: 650px;
   margin: 8px 0 0;
@@ -1146,7 +762,6 @@ onMounted(async () => {
   font-size: 12.5px;
   line-height: 1.65;
 }
-
 
 .wish-hero-mark {
   flex: none;
@@ -1157,11 +772,9 @@ onMounted(async () => {
   transform: rotate(10deg);
 }
 
-
 .lessons-hero .wish-hero-mark {
   color: var(--success);
 }
-
 
 .wish-config-card {
   padding: 18px;
@@ -1170,14 +783,12 @@ onMounted(async () => {
   background: var(--surface);
 }
 
-
 .wish-section-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
 }
-
 
 .wish-field-grid {
   display: grid;
@@ -1186,34 +797,12 @@ onMounted(async () => {
   align-items: start;
 }
 
-
-.wish-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-
-.wish-field .submodal-textarea,
-
-.wish-field .submodal-input {
-  margin-bottom: 0;
-}
-
-
-.wish-field-hint {
-  color: var(--text-subtle);
-  font-size: 11px;
-}
-
 .wish-mcp-picks {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 14px;
   margin: 4px 0 10px;
 }
-
 
 .wish-mcp-pick {
   display: inline-flex;
@@ -1224,12 +813,10 @@ onMounted(async () => {
   cursor: pointer;
 }
 
-
 .wish-toolbar {  display: flex;
   align-items: center;
   gap: 8px;
 }
-
 
 .wish-autonomy-hint {
   margin: -4px 0 0;
@@ -1239,12 +826,6 @@ onMounted(async () => {
   color: var(--warning);
   font-size: 11.5px;
 }
-
-
-.wish-toolbar .subtle {
-  margin-left: auto;
-}
-
 
 .wish-empty {
   display: flex;
@@ -1257,12 +838,10 @@ onMounted(async () => {
   text-align: center;
 }
 
-
 .wish-empty-icon {
   color: var(--accent);
   font-size: 34px;
 }
-
 
 .wish-empty h4 {
   margin: 8px 0 4px;
@@ -1270,13 +849,11 @@ onMounted(async () => {
   font-size: 14px;
 }
 
-
 .wish-empty p {
   margin: 0 0 14px;
   color: var(--text-muted);
   font-size: 12px;
 }
-
 
 .wish-task-list,
 
@@ -1285,7 +862,6 @@ onMounted(async () => {
   flex-direction: column;
   gap: 10px;
 }
-
 
 .wish-task-card {
   display: flex;
@@ -1299,23 +875,19 @@ onMounted(async () => {
   transition: border-color 0.15s ease, transform 0.15s ease;
 }
 
-
 .wish-task-card:hover {
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   transform: translateY(-1px);
 }
 
-
 .wish-task-card.disabled {
   opacity: 0.62;
 }
-
 
 .wish-task-main {
   flex: 1;
   min-width: 0;
 }
-
 
 .wish-task-title-row {
   display: flex;
@@ -1324,14 +896,12 @@ onMounted(async () => {
   gap: 8px;
 }
 
-
 .wish-task-title-row h4 {
   margin: 0;
   color: var(--text);
   font-size: 14px;
   font-weight: 650;
 }
-
 
 .wish-status-pill,
 
@@ -1346,13 +916,11 @@ onMounted(async () => {
   white-space: nowrap;
 }
 
-
 .wish-status-pill {
   color: var(--text-muted);
   background: var(--bg-elevated);
   border: 1px solid var(--border);
 }
-
 
 .wish-status-pill.status-success {
   color: var(--success);
@@ -1360,13 +928,11 @@ onMounted(async () => {
   border-color: color-mix(in srgb, var(--success) 25%, transparent);
 }
 
-
 .wish-status-pill.status-failed {
   color: var(--danger);
   background: var(--danger-soft);
   border-color: rgba(207, 34, 46, 0.25);
 }
-
 
 .wish-status-pill.status-running {
   color: var(--accent-strong);
@@ -1374,12 +940,10 @@ onMounted(async () => {
   border-color: rgba(245, 158, 11, 0.25);
 }
 
-
 .wish-cycle {
   color: var(--accent-strong);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
-
 
 .wish-task-prompt {
   display: -webkit-box;
@@ -1392,7 +956,6 @@ onMounted(async () => {
   -webkit-line-clamp: 2;
 }
 
-
 .wish-task-meta {
   display: flex;
   flex-wrap: wrap;
@@ -1401,12 +964,10 @@ onMounted(async () => {
   font-size: 11px;
 }
 
-
 .wish-task-meta code {
   color: var(--text-muted);
   font-size: 11px;
 }
-
 
 .wish-task-error {
   margin: 8px 0 0;
@@ -1418,7 +979,6 @@ onMounted(async () => {
   white-space: pre-wrap;
 }
 
-
 .wish-task-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1427,7 +987,6 @@ onMounted(async () => {
   max-width: 230px;
   flex: none;
 }
-
 
 .wish-run-history {
   display: flex;
@@ -1438,7 +997,6 @@ onMounted(async () => {
   border-top: 1px dashed var(--border);
 }
 
-
 .wish-run-row {
   display: grid;
   grid-template-columns: 8px 130px 60px minmax(0, 1fr);
@@ -1448,7 +1006,6 @@ onMounted(async () => {
   font-size: 10.5px;
 }
 
-
 .wish-run-dot {
   width: 6px;
   height: 6px;
@@ -1456,23 +1013,19 @@ onMounted(async () => {
   background: var(--text-subtle);
 }
 
-
 .wish-run-dot.run-success {
   background: var(--success);
 }
 
-
 .wish-run-dot.run-failed {
   background: var(--danger);
 }
-
 
 .wish-run-dot.run-verifying,
 
 .wish-run-dot.run-running {
   background: var(--warning);
 }
-
 
 .lesson-card {
   padding: 15px 16px;
@@ -1481,13 +1034,11 @@ onMounted(async () => {
   background: var(--surface);
 }
 
-
 .lesson-head {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-
 
 .lesson-head h4 {
   flex: 1;
@@ -1500,18 +1051,15 @@ onMounted(async () => {
   white-space: nowrap;
 }
 
-
 .lesson-scope {
   color: var(--success);
   background: color-mix(in srgb, var(--success) 10%, transparent);
 }
 
-
 .lesson-confidence {
   color: var(--text-muted);
   background: var(--bg-elevated);
 }
-
 
 .lesson-content {
   margin: 8px 0 10px;
@@ -1521,7 +1069,6 @@ onMounted(async () => {
   white-space: pre-wrap;
 }
 
-
 .lesson-foot {
   display: flex;
   align-items: center;
@@ -1530,13 +1077,6 @@ onMounted(async () => {
   font-size: 11px;
 }
 
-
-.lesson-foot .text-truncate {
-  flex: 1;
-  min-width: 0;
-}
-
-
 .wish-path-row,
 
 .wish-form-grid {
@@ -1544,16 +1084,9 @@ onMounted(async () => {
   gap: 8px;
 }
 
-
 .wish-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-
-.wish-path-row .submodal-input {
-  flex: 1;
-  min-width: 0;
 }
 
 @media (max-width: 900px) {
@@ -1564,11 +1097,9 @@ onMounted(async () => {
     grid-template-columns: 1fr;
   }
 
-
   .wish-task-card {
     flex-direction: column;
   }
-
 
   .wish-task-actions {
     justify-content: flex-start;

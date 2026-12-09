@@ -11,8 +11,8 @@ export const SettingSchemas: Record<string, z.ZodType> = {
   'agent.contextBudgetTokens': z
     .number()
     .int()
-    .min(4000, '上下文预算需为 4000–1000000 之间的整数')
-    .max(1_000_000, '上下文预算需为 4000–1000000 之间的整数'),
+    .min(4000, '上下文预算需为 4000–4000000 之间的整数')
+    .max(4_000_000, '上下文预算需为 4000–4000000 之间的整数'),
   'agent.maxSteps': z
     .number()
     .int()

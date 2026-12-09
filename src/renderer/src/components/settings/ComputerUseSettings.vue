@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SettingSwitch from '../ui/SettingSwitch.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const emit = defineEmits<{
@@ -98,14 +99,7 @@ onBeforeUnmount(() => {
           <span class="card-main-title">启用电脑控制</span>
           <span class="card-desc">允许 AI 助手控制您的鼠标和键盘，与桌面应用程序进行交互</span>
         </div>
-        <label class="switch-control">
-          <input
-            type="checkbox"
-            :checked="computerUseEnabled"
-            @change="toggleComputerUse"
-          />
-          <span class="switch-slider" />
-        </label>
+        <SettingSwitch :model-value="computerUseEnabled" @change="toggleComputerUse" />
       </div>
     </div>
 
@@ -151,29 +145,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.content-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
 
 .computer-use-pane {
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.pane-large-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--text);
-}
-
-.section-block {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 
 .section-sub-title {
@@ -192,32 +168,6 @@ onBeforeUnmount(() => {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-}
-
-.row-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-}
-
-.card-main-title {
-  display: block;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.card-desc {
-  display: block;
-  font-size: 12px;
-  color: var(--text-subtle);
-  margin-top: 4px;
-}
-
-.row-sub {
-  font-size: 12px;
-  color: var(--text-muted);
 }
 
 .guidance-box {
@@ -244,46 +194,4 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-.switch-control {
-  position: relative;
-  display: inline-block;
-  width: 36px;
-  height: 20px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-
-.switch-control input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.switch-slider {
-  position: absolute;
-  inset: 0;
-  background: var(--border-strong);
-  border-radius: 20px;
-  transition: all 0.2s ease;
-}
-
-.switch-slider::before {
-  position: absolute;
-  content: '';
-  height: 14px;
-  width: 14px;
-  left: 3px;
-  bottom: 3px;
-  background: #ffffff;
-  border-radius: 50%;
-  transition: all 0.2s ease;
-}
-
-.switch-control input:checked + .switch-slider {
-  background: var(--accent);
-}
-
-.switch-control input:checked + .switch-slider::before {
-  transform: translateX(16px);
-}
 </style>

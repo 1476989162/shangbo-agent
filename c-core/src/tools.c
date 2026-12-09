@@ -512,7 +512,8 @@ static bool append_text(char **buffer, size_t *used, size_t *capacity, const cha
     if (*used + n + 1 > *capacity) {
         while (*used + n + 1 > *capacity) *capacity *= 2;
         char *grown = (char *)realloc(*buffer, *capacity);
-        if (!grown) return false; *buffer = grown;
+        if (!grown) return false;
+        *buffer = grown;
     }
     memcpy(*buffer + *used, text, n); *used += n; (*buffer)[*used] = '\0'; return true;
 }

@@ -955,10 +955,4 @@ onBeforeUnmount(() => {
   padding-top: 12px;
 }
 
-
-.content-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
 </style>

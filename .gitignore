@@ -40,3 +40,14 @@ assets/magpie/
 # Capacitor 生成的原生工程（含 .gradle/build 产物，移动端发布另行处理，不入桌面版仓库）
 /android/
 
+# 整份工程副本与导出的压缩包（优化/对比时的快照，不入库）
+/shangbo-agent-optimized-*/
+/shangbo-agent-optimized-*.zip
+# 更新补丁素材（按批次存放的 .patch，不入库）
+/更新优化/
+# Playwright MCP 抓取缓存
+/.playwright-mcp/
+# 调试期间的临时脚本与调试副本
+/tmp-*.mjs
+*.dbg
+

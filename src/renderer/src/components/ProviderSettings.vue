@@ -129,6 +129,8 @@ const isNew = computed(() => selectedId.value === '__new')
 
 /** Magpie 网关只实现 OpenAI 兼容协议：地址是 127.0.0.1/localhost:34254/v1 却选了别的协议，必 404。 */
 const magpieProtocolWarning = computed(() => {
+  // 本地 CLI 走子进程、没有网络端点，不涉及 Magpie 路由
+  if (editing.value?.kind === 'local-cli') return ''
   const baseUrl = (editing.value?.baseUrl || '').replace(/\/+$/, '')
   if (!baseUrl) return ''
   const magpie = 'http://127.0.0.1:34254/v1'
@@ -137,6 +139,9 @@ const magpieProtocolWarning = computed(() => {
   if (editing.value?.kind === 'openai-compatible') return ''
   return '该端点是 Magpie 网关，只提供 OpenAI 兼容路由（/chat/completions），没有 Anthropic /v1/messages：协议请选「OpenAI 兼容」，否则会报 subq: Route POST /v1/messages not found（HTTP 404）。'
 })
+
+/** 当前编辑的是本地 CLI 供应商：免端点、免密钥，模型名写成「CLI 名[:子模型]」。 */
+const isLocalCli = computed(() => editing.value?.kind === 'local-cli')
 
 function startEdit(p: Provider): void {
   feedback.value = null
@@ -259,6 +264,11 @@ function addDetailModel(): void {
   detailNewModel.value = ''
 }
 
+/** local-cli 走本机子进程，没有网络端点；提交空串，避免把新建默认的示例 URL 存成脏数据。 */
+function effectiveBaseUrl(form: { kind: string; baseUrl: string }): string {
+  return form.kind === 'local-cli' ? '' : form.baseUrl.trim()
+}
+
 async function saveProvider(): Promise<void> {
   if (!editing.value) return
   const form = editing.value
@@ -278,7 +288,7 @@ async function saveProvider(): Promise<void> {
       id: isNew.value ? undefined : form.id,
       name: form.name.trim(),
       kind: form.kind,
-      baseUrl: form.baseUrl.trim(),
+      baseUrl: effectiveBaseUrl(form),
       apiKey: form.apiKey.trim() || undefined,
       models,
       enabled: form.enabled,
@@ -344,7 +354,7 @@ async function fetchModels(): Promise<void> {
       id: form.id,
       name: form.name.trim() || '临时测试',
       kind: form.kind,
-      baseUrl: form.baseUrl.trim(),
+      baseUrl: effectiveBaseUrl(form),
       apiKey: form.apiKey.trim() || undefined,
       models: [],
       enabled: true,
@@ -370,7 +380,7 @@ async function fetchModels(): Promise<void> {
         id: form.id,
         name: form.name.trim(),
         kind: form.kind,
-        baseUrl: form.baseUrl.trim(),
+        baseUrl: effectiveBaseUrl(form),
         apiKey: form.apiKey.trim() || undefined,
         models: merged,
         enabled: form.enabled,
@@ -493,14 +503,15 @@ async function fetchModels(): Promise<void> {
             <option value="openai-compatible">OpenAI 兼容 (/chat/completions)</option>
             <option value="openai-responses">OpenAI Responses 协议 (/responses)</option>
             <option value="anthropic">Anthropic 原生协议 (/v1/messages)</option>
+            <option value="local-cli">本地 CLI Agent (Claude / Codex / OpenCode / Qoder)</option>
           </select>
         </div>
         <p v-if="magpieProtocolWarning" class="prov-field-tip prov-field-warn">{{ magpieProtocolWarning }}</p>
-        <div class="prov-field-row">
+        <div v-if="!isLocalCli" class="prov-field-row">
           <span class="prov-field-label">端点</span>
           <input v-model="editing.baseUrl" class="input prov-input mono" placeholder="https://..." required />
         </div>
-        <div class="prov-field-row">
+        <div v-if="!isLocalCli" class="prov-field-row">
           <span class="prov-field-label">账号</span>
           <input
             v-model="editing.apiKey"
@@ -513,6 +524,11 @@ async function fetchModels(): Promise<void> {
             {{ detailShowKey ? '隐藏' : '显示' }}
           </button>
         </div>
+        <p v-if="isLocalCli" class="prov-field-tip">
+          本地 CLI 免端点、免密钥：直接复用本机已登录的 CLI（不读认证文件、不经 shell）。模型名填「CLI 名」或「CLI 名:子模型」，例如
+          <span class="mono">claude</span>、<span class="mono">claude:sonnet</span>、<span class="mono">codex</span>、<span class="mono">opencode:gpt-5</span>、<span class="mono">qoder</span>。
+          点「重新获取模型」可探测本机已安装的 CLI。工作目录可用高级里的自定义头 <span class="mono">x-working-dir</span> 指定。
+        </p>
         <p class="prov-field-tip">勾选要使用的模型。请求先走已勾选，Agent 下拉列表只显示已勾选。</p>
 
         <div class="prov-models-head">
@@ -631,10 +647,5 @@ async function fetchModels(): Promise<void> {
 .prov-detail-foot { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px; }
 .prov-foot-state { font-size: 12px; color: var(--text-muted); }
 .prov-foot-actions { display: flex; gap: 8px; }
-.switch-control { position: relative; display: inline-block; width: 36px; height: 20px; cursor: pointer; }
-.switch-control input { opacity: 0; width: 0; height: 0; }
-.switch-slider { position: absolute; inset: 0; background: var(--border-strong); border-radius: 20px; transition: 0.2s; }
-.switch-slider:before { position: absolute; content: ''; height: 14px; width: 14px; left: 3px; bottom: 3px; background: white; border-radius: 50%; transition: 0.2s; }
-.switch-control input:checked + .switch-slider { background: var(--accent); }
-.switch-control input:checked + .switch-slider:before { transform: translateX(16px); }
+
 </style>

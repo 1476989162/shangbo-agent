@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SettingSwitch from '../ui/SettingSwitch.vue'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 const emit = defineEmits<{
@@ -259,10 +260,7 @@ onBeforeUnmount(() => {
           </span>
           <span v-else class="card-desc">已停用</span>
         </div>
-        <label class="switch-control">
-          <input type="checkbox" :checked="engine.enabled" @change="toggleEngine(engine)" />
-          <span class="switch-slider" />
-        </label>
+        <SettingSwitch :model-value="engine.enabled" @change="toggleEngine(engine)" />
       </div>
       <div v-if="!enginesLoading && engines.length === 0" class="row-sub">未能读取引擎状态，请稍后点「刷新」重试。</div>
 
@@ -305,10 +303,7 @@ onBeforeUnmount(() => {
           <span class="card-main-title">附着到已打开的 Chrome（9222）</span>
           <span class="card-desc">打开后 chrome-devtools 将附着到 127.0.0.1:9222，直接用你本机的 Chrome；关闭则恢复独立浏览器模式。切换后旧实例自动重建，无需重启应用。</span>
         </div>
-        <label class="switch-control">
-          <input type="checkbox" :checked="chromeAttach9222" @change="toggleChromeAttach" />
-          <span class="switch-slider" />
-        </label>
+        <SettingSwitch :model-value="chromeAttach9222" @change="toggleChromeAttach" />
       </div>
 
       <div class="browser-card-item">
@@ -325,23 +320,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.content-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
 
 .browser-pane {
   display: flex;
   flex-direction: column;
   gap: 20px;
-}
-
-.pane-large-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--text);
 }
 
 .browser-group-block {
@@ -371,32 +354,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   gap: 16px;
-}
-
-.row-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-}
-
-.card-main-title {
-  display: block;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.card-desc {
-  display: block;
-  font-size: 12px;
-  color: var(--text-subtle);
-  margin-top: 4px;
-}
-
-.row-sub {
-  font-size: 12px;
-  color: var(--text-muted);
 }
 
 .btn-clear-data {
@@ -445,46 +402,4 @@ onBeforeUnmount(() => {
   font-size: 14px;
 }
 
-.switch-control {
-  position: relative;
-  display: inline-block;
-  width: 36px;
-  height: 20px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-
-.switch-control input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.switch-slider {
-  position: absolute;
-  inset: 0;
-  background: var(--border-strong);
-  border-radius: 20px;
-  transition: all 0.2s ease;
-}
-
-.switch-slider::before {
-  position: absolute;
-  content: '';
-  height: 14px;
-  width: 14px;
-  left: 3px;
-  bottom: 3px;
-  background: #ffffff;
-  border-radius: 50%;
-  transition: all 0.2s ease;
-}
-
-.switch-control input:checked + .switch-slider {
-  background: var(--accent);
-}
-
-.switch-control input:checked + .switch-slider::before {
-  transform: translateX(16px);
-}
 </style>

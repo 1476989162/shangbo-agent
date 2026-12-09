@@ -51,17 +51,36 @@ import type { AgentEvent, AppInfo, ProviderInput } from '../../shared/types'
 
 /* 渲染进程传来的一切数据都在这里做一次校验，主进程内部不再重复防御。 */
 
-const ProviderInputSchema = z.object({
-  id: z.string().optional(),
-  name: z.string().min(1, '名称不能为空'),
-  kind: z.enum(['openai-compatible', 'anthropic']),
-  baseUrl: z.string().url('Base URL 必须是合法地址'),
-  apiKey: z.string().optional(),
-  models: z.array(z.string()),
-  enabled: z.boolean(),
-  priority: z.number().int(),
-  headers: z.record(z.string(), z.string()).optional()
-})
+const IdSchema = z.string().min(1).max(100)
+const NonEmptyStrSchema = z.string().min(1)
+const DirNullableSchema = z.string().max(1000).nullable()
+const WorkModeNullableSchema = z.enum(['auto', 'chat', 'builder', 'wish']).nullable()
+
+const ProviderInputSchema = z
+  .object({
+    id: z.string().optional(),
+    name: z.string().min(1, '名称不能为空'),
+    kind: z.enum(['openai-compatible', 'openai-responses', 'anthropic', 'local-cli']),
+    // local-cli 走本机子进程，没有网络端点，baseUrl 允许留空
+    baseUrl: z.string(),
+    apiKey: z.string().optional(),
+    models: z.array(z.string()),
+    enabled: z.boolean(),
+    priority: z.number().int(),
+    headers: z.record(z.string(), z.string()).optional()
+  })
+  .superRefine((value, ctx) => {
+    if (value.kind === 'local-cli') return
+    if (!value.baseUrl.trim()) {
+      ctx.addIssue({ code: 'custom', path: ['baseUrl'], message: 'Base URL 不能为空' })
+      return
+    }
+    try {
+      new URL(value.baseUrl)
+    } catch {
+      ctx.addIssue({ code: 'custom', path: ['baseUrl'], message: 'Base URL 必须是合法地址' })
+    }
+  })
 
 const LocalModelVerifySchema = z.object({
   baseUrl: z.string().url('Base URL 必须是合法地址'),
@@ -167,14 +186,14 @@ export function registerIpcHandlers(): void {
   )
 
   ipcMain.handle(IPC.conversationRename, (_event, idRaw: unknown, titleRaw: unknown) => {
-    const id = z.string().min(1).max(100).parse(idRaw)
+    const id = IdSchema.parse(idRaw)
     const title = z.string().min(1).max(500).parse(titleRaw)
     repo.updateConversation(id, { title: title.trim() || '新对话' })
     return repo.getConversation(id)
   })
 
   ipcMain.handle(IPC.conversationDelete, async (_event, idRaw: unknown) => {
-    const id = z.string().min(1).max(100).parse(idRaw)
+    const id = IdSchema.parse(idRaw)
     agentRuntime.abortConversation(id)
     repo.deleteConversation(id)
     // 方案 A：会话没了，图片目录同步删掉，不在磁盘上留垃圾
@@ -183,7 +202,7 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle(IPC.conversationMessages, (_event, conversationIdRaw: unknown) => {
-    const conversationId = z.string().min(1).max(100).parse(conversationIdRaw)
+    const conversationId = IdSchema.parse(conversationIdRaw)
     return {
       messages: repo.listMessages(conversationId),
       activeLeafId: repo.getActiveLeaf(conversationId)
@@ -191,28 +210,28 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle(IPC.conversationSetLeaf, (_event, conversationIdRaw: unknown, leafIdRaw: unknown) => {
-    const conversationId = z.string().min(1).max(100).parse(conversationIdRaw)
-    const leafId = z.string().min(1).max(100).parse(leafIdRaw)
+    const conversationId = IdSchema.parse(conversationIdRaw)
+    const leafId = IdSchema.parse(leafIdRaw)
     repo.setActiveLeaf(conversationId, leafId)
     return true
   })
 
   ipcMain.handle(IPC.conversationSetWorkingDir, (_event, conversationIdRaw: unknown, dirRaw: unknown) => {
-    const conversationId = z.string().min(1).max(100).parse(conversationIdRaw)
-    const dir = z.string().max(1000).nullable().parse(dirRaw)
+    const conversationId = IdSchema.parse(conversationIdRaw)
+    const dir = DirNullableSchema.parse(dirRaw)
     repo.updateConversation(conversationId, { workingDir: dir })
     return repo.getConversation(conversationId)
   })
 
   ipcMain.handle(IPC.conversationSetMode, (_event, conversationId: unknown, mode: unknown) => {
-    const id = z.string().min(1).parse(conversationId)
-    const parsed = z.enum(['auto', 'chat', 'builder', 'wish']).nullable().parse(mode)
+    const id = NonEmptyStrSchema.parse(conversationId)
+    const parsed = WorkModeNullableSchema.parse(mode)
     repo.updateConversation(id, { mode: parsed })
     return repo.getConversation(id)
   })
 
   ipcMain.handle(IPC.conversationExport, (_event, conversationIdRaw: unknown) =>
-    exportConversation(z.string().min(1).max(100).parse(conversationIdRaw))
+    exportConversation(IdSchema.parse(conversationIdRaw))
   )
 
   /* 对话 ---------------------------------------------------------- */
@@ -240,7 +259,7 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle(IPC.chatAbort, (_event, runIdRaw: unknown) => {
-    const runId = z.string().min(1).max(100).parse(runIdRaw)
+    const runId = IdSchema.parse(runIdRaw)
     agentRuntime.abort(runId)
     return true
   })
@@ -248,14 +267,14 @@ export function registerIpcHandlers(): void {
   // 停止整个会话：中断正在跑的 + 清空排队。渲染层"停止"按钮走这里，
   // 而不是只 abort 单轮——否则下一条自动接力，看起来像"停不掉"。
   ipcMain.handle(IPC.chatStopConversation, (_event, conversationId: string) => {
-    const id = z.string().min(1).parse(conversationId)
+    const id = NonEmptyStrSchema.parse(conversationId)
     return agentRuntime.abortConversationRuns(id)
   })
 
   // 排队消息转"指导当前轮"：注入正在跑回合的上下文，不新开回合
   ipcMain.handle(IPC.chatSteerQueued, (_event, conversationId: unknown, userMessageId: unknown) => {
-    const conv = z.string().min(1).parse(conversationId)
-    const id = z.string().min(1).parse(userMessageId)
+    const conv = NonEmptyStrSchema.parse(conversationId)
+    const id = NonEmptyStrSchema.parse(userMessageId)
     return agentRuntime.steerRunningRound(conv, id)
   })
 
@@ -266,12 +285,12 @@ export function registerIpcHandlers(): void {
 
   // 切回会话时对账用：主进程内存里的真实运行态（是否在跑、在等哪个审批、任务清单）
   ipcMain.handle(IPC.chatRuntimeState, (_event, conversationId: unknown) => {
-    const id = z.string().min(1).parse(conversationId)
+    const id = NonEmptyStrSchema.parse(conversationId)
     return agentRuntime.conversationRuntimeState(id)
   })
 
   ipcMain.handle(IPC.chatRegenerate, (_event, assistantMessageIdRaw: unknown) =>
-    agentRuntime.regenerate(z.string().min(1).max(100).parse(assistantMessageIdRaw), agentRuntime.withBus(() => undefined))
+    agentRuntime.regenerate(IdSchema.parse(assistantMessageIdRaw), agentRuntime.withBus(() => undefined))
   )
 
   /* 供应商 -------------------------------------------------------- */
@@ -305,8 +324,8 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC.chatEditQueued,
     (_event, conversationId: unknown, userMessageId: unknown, content: unknown) => {
-      const conv = z.string().min(1).parse(conversationId)
-      const id = z.string().min(1).parse(userMessageId)
+      const conv = NonEmptyStrSchema.parse(conversationId)
+      const id = NonEmptyStrSchema.parse(userMessageId)
       const text = z.string().min(1, '内容不能为空').parse(content)
       return agentRuntime.editQueuedMessage(conv, id, text)
     }
@@ -315,8 +334,8 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC.chatCancelQueued,
     async (_event, conversationId: unknown, userMessageId: unknown) => {
-      const conv = z.string().min(1).parse(conversationId)
-      const id = z.string().min(1).parse(userMessageId)
+      const conv = NonEmptyStrSchema.parse(conversationId)
+      const id = NonEmptyStrSchema.parse(userMessageId)
       return agentRuntime.cancelQueuedMessage(conv, id)
     }
   )
@@ -344,7 +363,11 @@ export function registerIpcHandlers(): void {
   /** 拉取模型列表时允许使用「尚未保存」的配置，方便用户先试再存。 */
   ipcMain.handle(IPC.providerFetchModels, async (_event, input: unknown) => {
     const parsed = ProviderInputSchema.parse(input)
-    const apiKey = parsed.apiKey?.trim() || (parsed.id ? getApiKey(parsed.id) : '')
+    // local-cli 走本机子进程，没有 API Key；这里放行以便探测本机已安装的 CLI
+    const apiKey =
+      parsed.kind === 'local-cli'
+        ? 'local-cli'
+        : parsed.apiKey?.trim() || (parsed.id ? getApiKey(parsed.id) : '')
     if (!apiKey) throw new Error('请先填写 API Key')
 
     const controller = new AbortController()
@@ -366,7 +389,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.settingsGet, () => getAllSettings())
 
   ipcMain.handle(IPC.settingsSet, (_event, key: unknown, value: unknown) => {
-    const name = z.string().min(1).parse(key)
+    const name = NonEmptyStrSchema.parse(key)
     // 白名单 + 类型校验：渲染层不可信，未知键/越界值/篡改自动批准名单都在这里挡下
     const parsed = parseSettingValue(name, value, {
       knownToolNames: toolRegistry.all().map((tool) => tool.name)
@@ -558,7 +581,7 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle(IPC.appExecCommand, async (_event, cmdRaw: unknown, dirRaw?: unknown) => {
-    const cmd = z.string().min(1).parse(cmdRaw)
+    const cmd = NonEmptyStrSchema.parse(cmdRaw)
     const cwd = typeof dirRaw === 'string' && dirRaw ? dirRaw : process.cwd()
     // 工作台终端与工具层共用同一套护栏，原因见 terminalGuard.ts。
     const guard = checkTerminalCommand(cmd, cwd)
@@ -698,7 +721,7 @@ export function registerIpcHandlers(): void {
   /* 右侧查看器：受限文件通道（仅当前会话工程目录内） ------------------ */
 
   ipcMain.handle(IPC.fileRead, async (_event, conversationId: unknown, relPath: unknown) => {
-    const convo = z.string().min(1).parse(conversationId)
+    const convo = NonEmptyStrSchema.parse(conversationId)
     const rel = z.string().min(1).max(2000).parse(relPath)
     // 路径穿越在 resolveViewerPath 里二次校验：zod 只拦超长与空串
     const file = await readViewerFile(convo, rel)
@@ -711,13 +734,13 @@ export function registerIpcHandlers(): void {
   })
 
   ipcMain.handle(IPC.fileList, async (_event, conversationId: unknown, relPath: unknown) => {
-    const convo = z.string().min(1).parse(conversationId)
+    const convo = NonEmptyStrSchema.parse(conversationId)
     const rel = relPath === undefined ? '.' : z.string().max(2000).parse(relPath)
     return listViewerDir(convo, rel || '.')
   })
 
   ipcMain.handle(IPC.fileOpen, async (_event, conversationId: unknown, relPath: unknown) => {
-    const convo = z.string().min(1).parse(conversationId)
+    const convo = NonEmptyStrSchema.parse(conversationId)
     const rel = z.string().min(1).max(2000).parse(relPath)
     return openViewerFile(convo, rel)
   })
@@ -755,17 +778,17 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.remotePending, () => remoteService.listPendingPairings())
 
   ipcMain.handle(IPC.remoteConfirmPairing, async (_event, phoneToken: string) =>
-    remoteService.confirmPendingPairing(z.string().min(1).parse(phoneToken))
+    remoteService.confirmPendingPairing(NonEmptyStrSchema.parse(phoneToken))
   )
 
   ipcMain.handle(IPC.remoteDenyPairing, async (_event, phoneToken: string) =>
-    remoteService.denyPendingPairing(z.string().min(1).parse(phoneToken))
+    remoteService.denyPendingPairing(NonEmptyStrSchema.parse(phoneToken))
   )
 
   ipcMain.handle(IPC.remoteIdentity, () => remoteService.getIdentityInfo())
 
   ipcMain.handle(IPC.remoteRevoke, async (_event, idRaw: unknown) =>
-    remoteService.revokeDevice(z.string().min(1).max(100).parse(idRaw))
+    remoteService.revokeDevice(IdSchema.parse(idRaw))
   )
 
   ipcMain.handle(IPC.remoteDisconnect, () => {
@@ -810,14 +833,14 @@ export function registerIpcHandlers(): void {
   )
 
   ipcMain.handle(IPC.autonomousDelete, (_event, id: unknown) => {
-    autonomousScheduler.remove(z.string().min(1).parse(id))
+    autonomousScheduler.remove(NonEmptyStrSchema.parse(id))
     return true
   })
 
   ipcMain.handle(IPC.autonomousSetEnabled, (_event, id: unknown, enabled: unknown) =>
     {
       const task = autonomousScheduler.setEnabled(
-        z.string().min(1).parse(id),
+        NonEmptyStrSchema.parse(id),
         z.boolean().parse(enabled)
       )
       autonomousScheduler.kick()
@@ -826,7 +849,7 @@ export function registerIpcHandlers(): void {
   )
 
   ipcMain.handle(IPC.autonomousRunNow, (_event, id: unknown) =>
-    autonomousScheduler.runNow(z.string().min(1).parse(id))
+    autonomousScheduler.runNow(NonEmptyStrSchema.parse(id))
   )
 
   ipcMain.handle(IPC.autonomousRuns, (_event, taskId: unknown) => {
@@ -861,7 +884,7 @@ export function registerIpcHandlers(): void {
   )
 
   ipcMain.handle(IPC.lessonsDelete, (_event, id: unknown) => {
-    autonomousStore.deleteLesson(z.string().min(1).parse(id))
+    autonomousStore.deleteLesson(NonEmptyStrSchema.parse(id))
     return true
   })
 

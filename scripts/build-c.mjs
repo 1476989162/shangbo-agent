@@ -95,7 +95,8 @@ function buildWindows() {
     'src/tools.c',
     'src/agent_runtime.c',
     'src/json_rpc.c',
-    'src/native_process.c'
+    'src/native_process.c',
+    'src/c_abi.c'
   ]
   const TESTS = [
     'tests/test_runner.c',
@@ -126,6 +127,19 @@ function buildWindows() {
   lines.push('if not exist obj mkdir obj')
   lines.push(
     `cl ${CFLAGS.join(' ')} /Fe:bin\\shangbo_agent.exe src\\main.c ${SRCS.join(' ')} /Fo:obj\\`
+  )
+  // NOTE: running shangbo_agent.exe locks the output file (LNK1104); fall back
+  // to an alternate name so code-compiles/test verification is not lost.
+  // (Generated build.cmd must stay ASCII-only for cmd.exe codepage decoding.)
+  lines.push('if errorlevel 1 (')
+  lines.push('  echo [build-c] WARNING: shangbo_agent.exe locked by running process, using shangbo_agent.new.exe instead.')
+  lines.push(
+    `  cl ${CFLAGS.join(' ')} /Fe:bin\\shangbo_agent.new.exe src\\main.c ${SRCS.join(' ')} /Fo:obj\\`
+  )
+  lines.push('  if errorlevel 1 exit /b 1')
+  lines.push(')')
+  lines.push(
+    `cl ${CFLAGS.join(' ')} /LD /DSHANGBO_BUILD_SHARED /Fe:bin\\shangbo_core.dll ${SRCS.join(' ')} /Fo:obj\\`
   )
   lines.push('if errorlevel 1 exit /b 1')
   lines.push(

@@ -208,29 +208,45 @@ function createStreamChunkProcessor(
   let reasoningStreamSnapshot = ''
   let inThinkTag = false
   let tagBuffer = ''
+  let pendingText = ''
+  let pendingReasoning = ''
+  let flushTimer: ReturnType<typeof setTimeout> | null = null
+
+  const flushPendingDeltas = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer)
+      flushTimer = null
+    }
+    if (pendingReasoning) {
+      const text = pendingReasoning
+      pendingReasoning = ''
+      emit({ type: 'reasoning_delta', runId, conversationId, messageId: assistantMessageId, text })
+    }
+    if (pendingText) {
+      const text = pendingText
+      pendingText = ''
+      emit({ type: 'text_delta', runId, conversationId, messageId: assistantMessageId, text })
+    }
+  }
+
+  const scheduleFlush = () => {
+    if (!flushTimer) {
+      flushTimer = setTimeout(flushPendingDeltas, 16)
+    }
+  }
 
   const emitText = (text: string) => {
     if (!text) return
     appendBlock(blocks, { type: 'text', text })
-    emit({
-      type: 'text_delta',
-      runId,
-      conversationId,
-      messageId: assistantMessageId,
-      text
-    })
+    pendingText += text
+    scheduleFlush()
   }
 
   const emitReasoning = (text: string) => {
     if (!text) return
     appendBlock(blocks, { type: 'reasoning', text })
-    emit({
-      type: 'reasoning_delta',
-      runId,
-      conversationId,
-      messageId: assistantMessageId,
-      text
-    })
+    pendingReasoning += text
+    scheduleFlush()
   }
 
   const handleTextChunk = (rawText: string) => {
@@ -308,6 +324,7 @@ function createStreamChunkProcessor(
       }
       tagBuffer = ''
     }
+    flushPendingDeltas()
   }
 
   return { handleTextChunk, handleReasoningChunk, flush }

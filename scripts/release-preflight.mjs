@@ -12,12 +12,28 @@ export function assertReleasePreflight(version, options = {}) {
   if (status.error || status.status !== 0) {
     throw new Error(`无法读取 Git 工作区状态：${status.error?.message ?? status.stderr ?? 'git status 失败'}`)
   }
-  const dirty = status.stdout.split('\0').filter(Boolean).filter((entry) => {
-    if (!entry.startsWith('?? ')) return !entry.slice(3).startsWith('release/')
-    const path = entry.slice(3)
-    // 每条路径都用 argv 传递，避免路径中的空格/引号被当成 shell 代码。
-    return git(['check-ignore', '-q', '--', path]).status !== 0
-  })
+  const dirty = []
+  const untracked = []
+  for (const entry of status.stdout.split('\0').filter(Boolean)) {
+    if (!entry.startsWith('?? ')) {
+      if (!entry.slice(3).startsWith('release/')) dirty.push(entry)
+    } else {
+      untracked.push(entry.slice(3))
+    }
+  }
+  // 批量 check-ignore：单次调用判定全部 untracked 路径，避免每个文件 fork 一次 git 子进程
+  //（如工作区放了一个解压后的仓库副本会产生数百个 untracked，逐个调用会超过测试超时）。
+  // 每条路径都用 argv 传递，避免路径中的空格/引号被当成 shell 代码。
+  const CHUNK = 200
+  const ignored = new Set()
+  for (let i = 0; i < untracked.length; i += CHUNK) {
+    const ci = git(['check-ignore', '-z', '--', ...untracked.slice(i, i + CHUNK)], 'utf8')
+    if (ci.error) break // 调用失败则保守处理：保留全部 untracked 为脏
+    for (const line of (ci.stdout || '').split('\0').filter(Boolean)) ignored.add(line)
+  }
+  for (const path of untracked) {
+    if (!ignored.has(path)) dirty.push(`?? ${path}`)
+  }
   if (dirty.length) {
     throw new Error(`发版前必须提交源码改动：\n${dirty.slice(0, 30).join('\n')}`)
   }

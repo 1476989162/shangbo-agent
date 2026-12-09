@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SettingSwitch from './ui/SettingSwitch.vue'
+import SettingRow from './ui/SettingRow.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { AppInfo, UpdateState } from '@shared/types'
 import AutonomousSettings from './settings/AutonomousSettings.vue'
@@ -692,31 +694,13 @@ function showFeedback(value: { ok: boolean; message: string }): void {
               {{ updateState.releaseNotes }}
             </p>
 
-            <div class="setting-row">
-              <div class="row-text">
-                <span class="setting-label">自动检查更新</span>
-                <span class="row-sub">
-                  启动 20 秒后检查一次，之后每 24 小时一次。关掉后仍可随时手动检查。
-                </span>
-              </div>
-              <label class="switch-control">
-                <input v-model="autoCheck" type="checkbox" @change="toggleAutoCheck" />
-                <span class="switch-slider" />
-              </label>
-            </div>
+            <SettingRow label="自动检查更新" sub="启动 20 秒后检查一次，之后每 24 小时一次。关掉后仍可随时手动检查。">
+        <SettingSwitch v-model="autoCheck" @change="toggleAutoCheck" />
+      </SettingRow>
 
-            <div class="setting-row">
-              <div class="row-text">
-                <span class="setting-label">自动下载更新</span>
-                <span class="row-sub">
-                  发现新版本时在后台下载安装包。安装动作仍需确认，应用不会自己重启或打断你。
-                </span>
-              </div>
-              <label class="switch-control">
-                <input v-model="autoDownload" type="checkbox" @change="toggleAutoDownload" />
-                <span class="switch-slider" />
-              </label>
-            </div>
+            <SettingRow label="自动下载更新" sub="发现新版本时在后台下载安装包。安装动作仍需确认，应用不会自己重启或打断你。">
+        <SettingSwitch v-model="autoDownload" @change="toggleAutoDownload" />
+      </SettingRow>
           </div>
         </section>
 
@@ -1063,117 +1047,12 @@ function showFeedback(value: { ok: boolean; message: string }): void {
   border-color: var(--danger);
 }
 
-.content-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.pane-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.section-block {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.divider {
-  height: 1px;
-  background: var(--border);
-  margin: 6px 0;
-}
-
-.setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.setting-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-.row-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.row-sub {
-  font-size: 12px;
-  color: var(--text-subtle);
-}
-
-.select-control {
-  padding: 6px 12px;
-  font-size: 12.5px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  color: var(--text);
-  outline: none;
-}
-
 /* Switch 开关 */
-.switch-control {
-  position: relative;
-  display: inline-block;
-  width: 36px;
-  height: 20px;
-  cursor: pointer;
-}
-
-.switch-control input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.switch-slider {
-  position: absolute;
-  inset: 0;
-  background: var(--border-strong);
-  border-radius: 20px;
-  transition: 0.2s;
-}
-
-.switch-slider:before {
-  position: absolute;
-  content: '';
-  height: 14px;
-  width: 14px;
-  left: 3px;
-  bottom: 3px;
-  background: white;
-  border-radius: 50%;
-  transition: 0.2s;
-}
-
-.switch-control input:checked + .switch-slider {
-  background: var(--accent);
-}
-
-.switch-control input:checked + .switch-slider:before {
-  transform: translateX(16px);
-}
 
 .field {
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-
-.field-label {
-  font-size: 12px;
-  font-weight: 500;
 }
 
 .input {
@@ -1191,24 +1070,6 @@ function showFeedback(value: { ok: boolean; message: string }): void {
 }
 
 /* 常规与信息展示 */
-.info-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  padding: 12px;
-  background: var(--surface);
-  border-radius: var(--radius);
-  font-size: 12.5px;
-}
-
-.info-item {
-  display: flex;
-  gap: 6px;
-}
-
-.info-k {
-  color: var(--text-muted);
-}
 
 /* ========================================================
    需求 2：供应商卡片下的模型快速切换显隐配置样式
@@ -1232,122 +1093,6 @@ function showFeedback(value: { ok: boolean; message: string }): void {
 /* ========================================================
    子弹窗样式 (受信任文件夹 / 全局指令 / 记忆添加)
    ======================================================== */
-.submodal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(2px);
-  z-index: 1100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.submodal-card {
-  width: 480px;
-  max-width: 90vw;
-  background: var(--bg-elevated, #ffffff);
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  padding: 20px 22px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25);
-  animation: popupSlideUp 0.15s ease-out;
-}
-
-.submodal-wide {
-  width: 580px;
-}
-
-.submodal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.submodal-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--text);
-  margin: 0;
-}
-
-.btn-submodal-close {
-  background: none;
-  border: none;
-  font-size: 20px;
-  cursor: pointer;
-  color: var(--text-muted);
-  line-height: 1;
-}
-
-.btn-submodal-close:hover {
-  color: var(--text);
-}
-
-.submodal-tip {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin: 0 0 14px 0;
-  line-height: 1.45;
-}
-
-.submodal-textarea {
-  width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: 12.5px;
-  color: var(--text);
-  resize: vertical;
-  font-family: inherit;
-  margin-bottom: 16px;
-  box-sizing: border-box;
-}
-
-.submodal-textarea:focus,
-.submodal-input:focus {
-  border-color: var(--primary);
-  outline: none;
-}
-
-.submodal-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.submodal-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.field-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-.submodal-input {
-  width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  color: var(--text);
-  box-sizing: border-box;
-}
-
-.submodal-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
 
 /* ---------------- 应用更新 ---------------- */
 .update-warn { padding: 10px 12px; border: 1px solid var(--warning); background: color-mix(in srgb, var(--warning) 10%, transparent); border-radius: 8px; font-size: 12px; line-height: 1.6; }
@@ -1404,15 +1149,6 @@ function showFeedback(value: { ok: boolean; message: string }): void {
 /* ========================================================
    许愿模式 / 自主运行 / 经验进化
    ======================================================== */
-
-.wish-toolbar .subtle {
-  margin-left: auto;
-}
-
-.lesson-foot .text-truncate {
-  flex: 1;
-  min-width: 0;
-}
 
 @media (max-width: 900px) {
   .wish-field-grid,

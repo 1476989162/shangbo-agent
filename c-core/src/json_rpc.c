@@ -1012,27 +1012,31 @@ static char *read_line_dynamic(FILE *f) {
     size_t len = 0;
     char *buf = (char *)malloc(cap);
     if (!buf) return NULL;
-    int c;
-    while ((c = fgetc(f)) != EOF) {
-        if (c == '\n') break;
-        if (c == '\r') continue;
-        if (len + 2 >= cap) {
+    for (;;) {
+        if (len + 1024 >= cap) {
             cap *= 2;
             char *nb = (char *)realloc(buf, cap);
             if (!nb) { free(buf); return NULL; }
             buf = nb;
         }
-        buf[len++] = (char)c;
+        if (!fgets(buf + len, (int)(cap - len), f)) {
+            if (len == 0) { free(buf); return NULL; }
+            break;
+        }
+        size_t chunk = strlen(buf + len);
+        len += chunk;
+        if (len > 0 && buf[len - 1] == '\n') {
+            buf[--len] = '\0';
+            if (len > 0 && buf[len - 1] == '\r') buf[--len] = '\0';
+            break;
+        }
     }
-    if (len == 0 && c == EOF) {
-        free(buf);
-        return NULL;
-    }
-    buf[len] = '\0';
     return buf;
 }
 
 void run_rpc_loop(void) {
+    setvbuf(stdin, NULL, _IOFBF, 65536);
+    setvbuf(stdout, NULL, _IOFBF, 65536);
 #ifdef _WIN32
     CRITICAL_SECTION output_lock;
     InitializeCriticalSection(&output_lock);

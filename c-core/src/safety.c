@@ -283,7 +283,7 @@ static bool is_root_wipe_target(const char *cmd) {
         bool left = (p == cmd) || isspace((unsigned char)*(p - 1)) || *(p - 1) == '"' || *(p - 1) == '\'';
         if (!left) continue;
 
-        /* Match "/" or "/*" as standalone target, avoiding Windows switches like "/s", "/q", "/c" */
+        // Match "/" or "/*" as standalone target, avoiding Windows switches like "/s", "/q", "/c"
         if (*p == '/') {
             if (*(p + 1) == '\0' || isspace((unsigned char)*(p + 1)) || *(p + 1) == '"' || *(p + 1) == '\'') {
                 return true;
@@ -292,12 +292,12 @@ static bool is_root_wipe_target(const char *cmd) {
                 return true;
             }
         }
-        /* Match "~/*" */
+        // Match "~/*"
         if (*p == '~' && *(p + 1) == '/' && *(p + 2) == '*' &&
             (*(p + 3) == '\0' || isspace((unsigned char)*(p + 3)) || *(p + 3) == '"' || *(p + 3) == '\'')) {
             return true;
         }
-        /* Match drive root like "C:\" or "C:\*" or "C:/*" */
+        // Match drive root like "C:\" or "C:\*" or "C:/*"
         if (isalpha((unsigned char)*p) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')) {
             if (p[3] == '*' && (*(p + 4) == '\0' || isspace((unsigned char)*(p + 4)) || *(p + 4) == '"' || *(p + 4) == '\'')) {
                 return true;
@@ -746,6 +746,75 @@ static bool is_cross_workspace_recursive_wipe(const char *cmd, const char *works
     return false;
 }
 
+/* 检测目标路径是否正好指向工作区根目录本身（如 ".", "./", "*", 或与 workspace 规范路径完全相等） */
+static void fold_path_slashes(const char *src, char *dst, size_t cap) {
+    size_t j = 0;
+    for (size_t i = 0; src[i] && j + 1 < cap; ++i) {
+        unsigned char ch = (unsigned char)src[i];
+        dst[j++] = (ch == '\\') ? '/' : (char)tolower(ch);
+    }
+    dst[j] = '\0';
+    while (j > 1 && dst[j - 1] == '/') dst[--j] = '\0';
+}
+
+static bool is_same_as_workspace_root(const char *tok, const char *workspace) {
+    if (!tok || !*tok || !workspace || !*workspace) return false;
+    if (strcmp(tok, ".") == 0 || strcmp(tok, "./") == 0 || strcmp(tok, ".\\") == 0 ||
+        strcmp(tok, "*") == 0 || strcmp(tok, "./*") == 0 || strcmp(tok, ".\\*") == 0) {
+        return true;
+    }
+    char nt[1024], nw[1024];
+    fold_path_slashes(tok, nt, sizeof(nt));
+    fold_path_slashes(workspace, nw, sizeof(nw));
+    size_t tl = strlen(nt), wl = strlen(nw);
+    if (tl == wl && strcmp(nt, nw) == 0) return true;
+    // Also handle "<workspace>/*"
+    if (tl == wl + 2 && strncmp(nt, nw, wl) == 0 && nt[wl] == '/' && nt[wl + 1] == '*') return true;
+    return false;
+}
+
+/* 检测「递归删除工作区根目录本身」：rmdir /s /q <workspace>、rm -rf . 等 → 直接 BLOCKED */
+static bool is_workspace_root_recursive_wipe(const char *cmd, const char *workspace) {
+    if (!cmd || !*cmd || !workspace || !*workspace) return false;
+    if (!(match_word_token(cmd, "rm") || match_word_token(cmd, "rmdir") ||
+          match_word_token(cmd, "rd") || match_word_token(cmd, "del") ||
+          match_word_token(cmd, "erase") || match_word_token(cmd, "remove-item"))) return false;
+    bool recursive = strstr(cmd, "-r") != NULL || strstr(cmd, "-R") != NULL ||
+                      strstr(cmd, "/s") != NULL || strstr(cmd, "/S") != NULL ||
+                      strcasestr_custom(cmd, "-recurse") != NULL;
+    if (!recursive) return false;
+    const char *verbs[] = {"rm", "rmdir", "rd", "del", "erase", "remove-item", NULL};
+    const char *c = cmd;
+    while (*c) {
+        while (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') c++;
+        if (!*c) break;
+        const char *start = c;
+        while (*c && *c != ' ' && *c != '\t' && *c != '\r' && *c != '\n') c++;
+        size_t len = (size_t)(c - start);
+        char tok[1024];
+        if (len == 0 || len >= sizeof(tok)) continue;
+        memcpy(tok, start, len); tok[len] = '\0';
+        size_t tlen = strlen(tok);
+        if (tlen >= 2 && ((tok[0] == '"' && tok[tlen - 1] == '"') ||
+                           (tok[0] == '\'' && tok[tlen - 1] == '\''))) {
+            memmove(tok, tok + 1, tlen - 2);
+            tok[tlen - 2] = '\0';
+        }
+        if (tok[0] == '\0') continue;
+        bool is_verb = false;
+        for (int i = 0; verbs[i]; ++i) {
+            const char *a = tok, *b = verbs[i];
+            while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { a++; b++; }
+            if (*a == '\0' && *b == '\0') { is_verb = true; break; }
+        }
+        if (is_verb) continue;
+        if (start[0] == '-') continue;
+        if (start[0] == '/' && len == 2 && isalpha((unsigned char)tok[1])) continue;
+        if (is_same_as_workspace_root(tok, workspace)) return true;
+    }
+    return false;
+}
+
 SafetyVerdict audit_tool_call(const char *tool_name, const char *path_arg, const char *command_arg, const SafetyContext *ctx) {
 
     SafetyVerdict v;
@@ -799,6 +868,14 @@ SafetyVerdict audit_tool_call(const char *tool_name, const char *path_arg, const
         /* Ticket 3：跨工作区递归/通配删除 → HARD（对齐 TS safety.ts 的 F:\router 补强）。
          * 工作区绑定 G:\A 时 rd /s /q F:\router 会清空另一个项目；
          * 仅整目录/通配形态升 hard，单文件删除与工作区内清理维持原策略不变。 */
+        if (cmd && ctx && ctx->working_directory[0] &&
+            is_workspace_root_recursive_wipe(cmd, ctx->working_directory)) {
+            v.tier = SAFETY_TIER_BLOCKED;
+            v.category = CAT_WORKSPACE;
+            v.auto_approvable = false;
+            snprintf(v.reason, sizeof(v.reason), "检测到递归删除整个工作区根目录：永久禁止执行。");
+            return v;
+        }
         if (cmd && ctx && ctx->working_directory[0] &&
             is_cross_workspace_recursive_wipe(cmd, ctx->working_directory)) {
             v.tier = SAFETY_TIER_HARD;

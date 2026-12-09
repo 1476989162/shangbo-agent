@@ -341,3 +341,61 @@ describe('chat store 审批与分支', () => {
     expect(handles.conversationSetLeaf).toHaveBeenCalledWith('c1', 'leaf-x')
   })
 })
+
+
+describe('左侧项目树手风琴', () => {
+  it('默认全部折叠，展开一个自动收起其它，再点自己回到全折叠', async () => {
+    const projA: Conversation = { ...makeConversation('c1'), workingDir: 'G:\\proj-a' }
+    const projB: Conversation = { ...makeConversation('c2'), workingDir: 'G:\\proj-b' }
+    installMock({ conversations: [projA, projB] })
+    const store = useChatStore()
+    await store.bootstrap()
+
+    const [keyA, keyB] = store.projectGroups.map((group) => group.key)
+    expect(keyA).toBe('g:\\proj-a')
+    expect(keyB).toBe('g:\\proj-b')
+
+    // 默认：一个都不展开，所有分组都是折叠态
+    expect(store.expandedProjectKey).toBeNull()
+    expect(store.isProjectExpanded(keyA)).toBe(false)
+    expect(store.isProjectExpanded(keyB)).toBe(false)
+    expect(store.collapsedProjects[keyA]).toBe(true)
+    expect(store.collapsedProjects[keyB]).toBe(true)
+
+    // 展开 A：A 打开，B 仍折叠
+    store.toggleProjectCollapse(keyA)
+    expect(store.expandedProjectKey).toBe(keyA)
+    expect(store.isProjectExpanded(keyA)).toBe(true)
+    expect(store.collapsedProjects[keyA]).toBe(false)
+    expect(store.isProjectExpanded(keyB)).toBe(false)
+
+    // 展开 B：A 自动收起，同一时刻只有一个展开
+    store.toggleProjectCollapse(keyB)
+    expect(store.expandedProjectKey).toBe(keyB)
+    expect(store.isProjectExpanded(keyB)).toBe(true)
+    expect(store.collapsedProjects[keyB]).toBe(false)
+    expect(store.isProjectExpanded(keyA)).toBe(false)
+    expect(store.collapsedProjects[keyA]).toBe(true)
+
+    // 再点已展开的 B：收起，回到全折叠
+    store.toggleProjectCollapse(keyB)
+    expect(store.expandedProjectKey).toBeNull()
+    expect(store.isProjectExpanded(keyA)).toBe(false)
+    expect(store.isProjectExpanded(keyB)).toBe(false)
+  })
+
+  it('新建会话后自动展开它所在的分组', async () => {
+    installMock({ conversations: [makeConversation('c1')] })
+    const store = useChatStore()
+    await store.bootstrap()
+    expect(store.expandedProjectKey).toBeNull()
+
+    const mine = { ...makeConversation('c9'), title: '新对话', workingDir: 'G:\\proj-a' }
+    const shangbo = (globalThis as unknown as { window: { shangbo: any } }).window.shangbo
+    shangbo.conversation.create = vi.fn(async () => mine)
+
+    await store.createConversation({ workingDir: 'G:\\proj-a' })
+    expect(store.expandedProjectKey).toBe('g:\\proj-a')
+    expect(store.isProjectExpanded('__general__')).toBe(false)
+  })
+})

@@ -80,6 +80,7 @@ TEST_CASE(test_tool_search_files_security) {
 
     /* Private credential search must be rejected */
     ToolResult res_priv = tool_search_files(".", "password", ".");
+    tool_result_free(&res_priv);
     /* Searching secrets.json target */
     ToolResult res_priv2 = tool_search_files("secrets.json", "key", ".");
     ASSERT_FALSE(res_priv2.success);
