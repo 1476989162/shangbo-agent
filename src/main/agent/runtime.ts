@@ -1193,6 +1193,22 @@ export class AgentRuntime {
     onNotify?: (text: string) => void,
     onUsage?: (promptTokens: number, completionTokens: number, requests: number) => void
   ): Promise<ToolOutcome> {
+    if (
+      call.input &&
+      typeof call.input === 'object' &&
+      '__raw' in call.input &&
+      typeof (call.input as Record<string, unknown>).__raw === 'string'
+    ) {
+      const rawLen = ((call.input as Record<string, unknown>).__raw as string).length
+      const hint =
+        call.name === 'write_file'
+          ? '单次写入内容过长导致输出被截断，请勿重试整份写入；先用 write_file 写骨架，再用 patch_file 分段补全。'
+          : '请缩短单次参数内容或检查 JSON 格式后重试。'
+      return {
+        content: `工具 ${call.name} 的参数 JSON 不完整（收到 ${rawLen} 字符，通常由单次输出过长截断导致）。${hint}`,
+        isError: true
+      }
+    }
     // 子智能体派发：不走静态注册表，直接进父回合的有界子循环。
     if (call.name === SPAWN_TOOL_NAME) {
       return this.runSubagentCall(runId, messageId, call, conversationId, workingDirectory, emit, controller, onNotify, onUsage)

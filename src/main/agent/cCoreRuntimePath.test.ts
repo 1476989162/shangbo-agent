@@ -121,4 +121,23 @@ describe('运行时 C 主通道真实调用证据', () => {
       else process.env.VITEST = originalVitest
     }
   })
+
+  it('参数 JSON 截断落入 __raw 时直接返回明确报错，不调用底层工具', async () => {
+    bridge.classifyToolCall.mockClear()
+    bridge.executeTool.mockClear()
+    const { AgentRuntime } = await import('./runtime')
+    const runtime = new AgentRuntime() as unknown as {
+      invokeTool: (...args: unknown[]) => Promise<{ content: string; isError: boolean }>
+    }
+    const result = await runtime.invokeTool(
+      'run-raw', 'message-raw',
+      { id: 'call-raw', name: 'write_file', input: { __raw: '{"path":"a.html","content":"<html>...' } },
+      'conversation-raw', process.cwd(), () => {}, new AbortController()
+    )
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain('参数 JSON 不完整')
+    expect(result.content).toContain('patch_file')
+    expect(bridge.classifyToolCall).not.toHaveBeenCalled()
+    expect(bridge.executeTool).not.toHaveBeenCalled()
+  })
 })
