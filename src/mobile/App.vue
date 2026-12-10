@@ -16,7 +16,54 @@ interface ChatMessage {
 interface Conversation {
   id: string
   title: string
+  workingDir?: string | null
+  providerId?: string | null
+  model?: string | null
   updatedAt: number
+}
+
+interface ActiveRunSummary {
+  conversationId: string
+  title: string
+  workingDir: string | null
+  providerId: string | null
+  model: string | null
+  runId: string | null
+  queued: number
+  pendingApprovals: number
+  status: 'waiting_approval' | 'running' | 'queued'
+}
+
+interface RemoteModelGroup {
+  providerId: string
+  providerName: string
+  kind: string
+  models: string[]
+}
+
+interface GitDiffFile {
+  path: string
+  status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked'
+  staged: boolean
+  insertions: number
+  deletions: number
+}
+
+interface WorkspaceDiffSnapshot {
+  isGitRepo: boolean
+  branch: string
+  clean: boolean
+  files: GitDiffFile[]
+  patch: string
+  truncated: boolean
+}
+
+interface GitRollbackResult {
+  ok: boolean
+  restoredFiles: string[]
+  removedUntracked: string[]
+  backupRef: string | null
+  error?: string
 }
 
 interface PendingApproval {
@@ -57,6 +104,18 @@ const activeId = ref<string | null>(null)
 const messages = ref<ChatMessage[]>([])
 const input = ref('')
 const approvals = ref<PendingApproval[]>([])
+const activeRuns = ref<ActiveRunSummary[]>([])
+const modelGroups = ref<RemoteModelGroup[]>([])
+const diffOpen = ref(false)
+const diffLoading = ref(false)
+const diffSnap = ref<WorkspaceDiffSnapshot | null>(null)
+const diffSelected = ref<Set<string>>(new Set())
+const diffIncludeUntracked = ref(false)
+const diffConfirmRollback = ref(false)
+const diffRollingBack = ref(false)
+const diffLastResult = ref<GitRollbackResult | null>(null)
+const diffError = ref('')
+const copiedBackup = ref(false)
 const busy = ref(false)
 const sending = ref(false)
 const opError = ref('')
@@ -67,6 +126,33 @@ let pairingSession: PairingSession | null = null
 let msgTimer: number | null = null
 
 const activeConv = computed(() => conversations.value.find((c) => c.id === activeId.value) ?? null)
+
+const modelOptions = computed(() =>
+  modelGroups.value.flatMap((g) =>
+    g.models.map((m) => ({
+      value: `${g.providerId}::${m}`,
+      label: g.kind === 'local-cli' ? `CLI · ${m}` : `${g.providerName} · ${m}`
+    }))
+  )
+)
+
+const currentModelValue = computed(() => {
+  const c = activeConv.value
+  return c?.providerId && c?.model ? `${c.providerId}::${c.model}` : ''
+})
+
+const diffLines = computed(() => {
+  const raw = diffSnap.value?.patch ?? ''
+  if (!raw) return []
+  return raw.split('\n').map((line, index) => {
+    let kind: 'add' | 'del' | 'hunk' | 'meta' | 'ctx' = 'ctx'
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git')) kind = 'meta'
+    else if (line.startsWith('@@')) kind = 'hunk'
+    else if (line.startsWith('+')) kind = 'add'
+    else if (line.startsWith('-')) kind = 'del'
+    return { index, line, kind }
+  })
+})
 
 /** 构建标识：取当前 JS 文件名里的 hash，核对手机装的是不是最新包。 */
 const buildTag = computed(() => {
@@ -119,9 +205,13 @@ async function ensureLink(creds: MobileCredentials, announcePairing = false): Pr
       }
     } else if (e.type === 'approval_required') {
       void refreshApprovals()
+      void refreshActiveRuns()
+    } else if (e.type === 'run_start' || e.type === 'run_queued') {
+      void refreshActiveRuns()
     } else if (e.type === 'message_done' || e.type === 'run_end') {
       if (e.conversationId === activeId.value) void openConversation(activeId.value!, true)
       void refreshApprovals()
+      void refreshActiveRuns()
     }
   }
   await link.connect()
@@ -297,10 +387,137 @@ async function doApprove(a: PendingApproval, approved: boolean): Promise<void> {
   }
 }
 
+async function refreshActiveRuns(): Promise<void> {
+  if (!link) return
+  try {
+    activeRuns.value = (await link.request<ActiveRunSummary[]>('listActiveRuns', {})) ?? []
+  } catch {
+    // 兼容旧版桌面端未开放 listActiveRuns 的情况
+  }
+}
+
+async function refreshModels(): Promise<void> {
+  if (!link) return
+  try {
+    modelGroups.value = (await link.request<RemoteModelGroup[]>('listModels', {})) ?? []
+  } catch {
+    // 兼容旧版桌面端未开放 listModels 的情况
+  }
+}
+
+async function onModelChange(event: Event): Promise<void> {
+  if (!link || !activeId.value) return
+  const raw = (event.target as HTMLSelectElement).value
+  let providerId: string | null = null
+  let model: string | null = null
+  if (raw) {
+    const sep = raw.indexOf('::')
+    if (sep <= 0) return
+    providerId = raw.slice(0, sep)
+    model = raw.slice(sep + 2)
+  }
+  try {
+    const updated = await link.request<Conversation>('setConversationModel', {
+      conversationId: activeId.value,
+      providerId,
+      model
+    })
+    if (updated) {
+      const idx = conversations.value.findIndex((c) => c.id === updated.id)
+      if (idx >= 0) conversations.value[idx] = updated
+    }
+    opError.value = ''
+    void refreshActiveRuns()
+  } catch (e) {
+    showError(e, '切换模型失败')
+  }
+}
+
+async function openDiffModal(): Promise<void> {
+  if (!link || !activeId.value) return
+  diffOpen.value = true
+  diffLastResult.value = null
+  diffConfirmRollback.value = false
+  copiedBackup.value = false
+  await loadGitDiff()
+}
+
+async function loadGitDiff(): Promise<void> {
+  if (!link || !activeId.value) return
+  diffLoading.value = true
+  diffError.value = ''
+  diffConfirmRollback.value = false
+  try {
+    const snap = await link.request<WorkspaceDiffSnapshot>('getGitDiff', {
+      conversationId: activeId.value,
+      maxPatchBytes: 64 * 1024
+    })
+    diffSnap.value = snap
+    const next = new Set<string>()
+    for (const f of snap.files ?? []) {
+      if (f.status !== 'untracked') next.add(f.path)
+    }
+    diffSelected.value = next
+  } catch (e) {
+    diffError.value = e instanceof Error ? e.message : '读取 Diff 失败'
+  } finally {
+    diffLoading.value = false
+  }
+}
+
+function toggleDiffPath(path: string): void {
+  const next = new Set(diffSelected.value)
+  if (next.has(path)) next.delete(path)
+  else next.add(path)
+  diffSelected.value = next
+  diffConfirmRollback.value = false
+}
+
+async function executeMobileRollback(): Promise<void> {
+  if (!link || !activeId.value || diffSelected.value.size === 0) return
+  if (!diffConfirmRollback.value) {
+    diffConfirmRollback.value = true
+    return
+  }
+  diffRollingBack.value = true
+  diffError.value = ''
+  try {
+    const res = await link.request<GitRollbackResult>('rollbackFiles', {
+      conversationId: activeId.value,
+      files: [...diffSelected.value],
+      includeUntracked: diffIncludeUntracked.value
+    })
+    diffLastResult.value = res
+    diffConfirmRollback.value = false
+    await loadGitDiff()
+  } catch (e) {
+    diffError.value = e instanceof Error ? e.message : '回滚失败'
+    diffConfirmRollback.value = false
+  } finally {
+    diffRollingBack.value = false
+  }
+}
+
+async function copyBackupCmd(): Promise<void> {
+  const sha = diffLastResult.value?.backupRef
+  if (!sha) return
+  try {
+    await navigator.clipboard.writeText(`git stash apply ${sha}`)
+    copiedBackup.value = true
+    window.setTimeout(() => {
+      copiedBackup.value = false
+    }, 2000)
+  } catch {
+    // 忽略剪贴板权限异常
+  }
+}
+
 function refreshAll(): void {
   opError.value = ''
   void refreshConversations()
   void refreshApprovals(false)
+  void refreshActiveRuns()
+  void refreshModels()
 }
 
 /** 解绑重配：清掉本机凭据回到配对页（桌面也去吊销旧手机，避免钥匙混乱）。 */
@@ -315,6 +532,9 @@ function unpair(): void {
   conversations.value = []
   messages.value = []
   approvals.value = []
+  activeRuns.value = []
+  modelGroups.value = []
+  diffOpen.value = false
   screen.value = 'pair'
   setStatus('已解绑', '请在桌面重新生成配对码')
 }
@@ -348,6 +568,7 @@ async function boot(creds: MobileCredentials, announcePairing = false): Promise<
   screen.value = 'main'
   await refreshConversations()
   await refreshApprovals(false)
+  await Promise.all([refreshActiveRuns(), refreshModels()])
   if (conversations.value[0] && !activeId.value) await openConversation(conversations.value[0].id, true)
   if (activeId.value) await openConversation(activeId.value, true)
   scrollBottom()
@@ -355,6 +576,7 @@ async function boot(creds: MobileCredentials, announcePairing = false): Promise<
   msgTimer = window.setInterval(() => {
     if (activeId.value) void openConversation(activeId.value, true)
     void refreshApprovals(true)
+    void refreshActiveRuns()
   }, 10000)
 }
 
@@ -421,6 +643,21 @@ onUnmounted(() => {
         <span v-if="opError" class="m-err-inline">{{ opError }}</span>
       </div>
 
+      <div v-if="activeRuns.length > 0" class="m-active-bar">
+        <span class="m-active-label">活跃 {{ activeRuns.length }}</span>
+        <button
+          v-for="r in activeRuns"
+          :key="r.conversationId"
+          :class="['m-active-chip', 'st-' + r.status, { current: r.conversationId === activeId }]"
+          @click="openConversation(r.conversationId)"
+        >
+          <span class="m-active-dot" />
+          <span class="m-active-name">{{ r.title }}</span>
+          <span v-if="r.pendingApprovals > 0" class="m-active-tag appr">审 {{ r.pendingApprovals }}</span>
+          <span v-else-if="r.model" class="m-active-tag">{{ r.model }}</span>
+        </button>
+      </div>
+
       <div class="m-convbar">
         <button
           v-for="c in conversations"
@@ -434,8 +671,30 @@ onUnmounted(() => {
       </div>
 
       <div v-if="activeConv" class="m-convtitle">
-        <strong>{{ activeConv.title || '未命名' }}</strong>
-        <button class="m-btn small danger" :disabled="busy" @click="deleteConversation">删除</button>
+        <strong class="m-convname">{{ activeConv.title || '未命名' }}</strong>
+        <div class="m-conv-actions">
+          <select
+            v-if="modelOptions.length > 0"
+            class="m-model-select"
+            :value="currentModelValue"
+            aria-label="切换会话模型或本机 CLI"
+            @change="onModelChange"
+          >
+            <option value="">全局模型</option>
+            <option v-for="opt in modelOptions" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </option>
+          </select>
+          <button
+            v-if="activeConv.workingDir"
+            class="m-btn small"
+            :disabled="busy"
+            @click="openDiffModal"
+          >
+            变更/回滚
+          </button>
+          <button class="m-btn small danger" :disabled="busy" @click="deleteConversation">删除</button>
+        </div>
       </div>
 
       <div v-if="approvals.length > 0" class="m-apprzone">
@@ -479,6 +738,78 @@ onUnmounted(() => {
         </button>
       </div>
     </section>
+
+    <div v-if="diffOpen" class="m-modal-mask" @click.self="diffOpen = false">
+      <div class="m-modal m-diff-modal">
+        <div class="m-diff-head">
+          <div>
+            <strong>工作区变更 / 回滚</strong>
+            <span v-if="diffSnap?.branch" class="m-branch-tag">{{ diffSnap.branch }}</span>
+          </div>
+          <div class="m-conv-actions">
+            <button class="m-btn small" :disabled="diffLoading" @click="loadGitDiff">
+              {{ diffLoading ? '刷新中' : '刷新' }}
+            </button>
+            <button class="m-btn small" @click="diffOpen = false">关闭</button>
+          </div>
+        </div>
+
+        <p v-if="diffError" class="m-err">{{ diffError }}</p>
+        <div v-if="diffLastResult?.ok" class="m-diff-ok">
+          <span>已回滚 {{ diffLastResult.restoredFiles.length }} 个文件</span>
+          <button v-if="diffLastResult.backupRef" class="m-btn small" @click="copyBackupCmd">
+            {{ copiedBackup ? '已复制恢复命令' : `备份 ${diffLastResult.backupRef.slice(0, 7)}` }}
+          </button>
+        </div>
+
+        <div v-if="diffLoading && !diffSnap" class="m-empty">正在读取工作区变更…</div>
+        <div v-else-if="diffSnap && !diffSnap.isGitRepo" class="m-empty">当前目录不是 Git 仓库。</div>
+        <div v-else-if="diffSnap && diffSnap.clean" class="m-empty">工作区干净，暂无未提交改动。</div>
+        <template v-else-if="diffSnap">
+          <div class="m-diff-files">
+            <label v-for="f in diffSnap.files" :key="f.path" class="m-diff-file">
+              <input type="checkbox" :checked="diffSelected.has(f.path)" @change="toggleDiffPath(f.path)" />
+              <span :class="['m-st', 'st-' + f.status]">{{ f.status[0].toUpperCase() }}</span>
+              <span class="m-diff-path">{{ f.path }}</span>
+              <span class="m-diff-stat">
+                <span v-if="f.insertions > 0" class="add">+{{ f.insertions }}</span>
+                <span v-if="f.deletions > 0" class="del">-{{ f.deletions }}</span>
+              </span>
+            </label>
+          </div>
+
+          <label class="m-diff-opt">
+            <input v-model="diffIncludeUntracked" type="checkbox" />
+            <span>允许删除选中的未跟踪文件</span>
+          </label>
+
+          <pre v-if="diffLines.length > 0" class="m-diff-code"><code
+            v-for="item in diffLines"
+            :key="item.index"
+            :class="['m-dline', 'l-' + item.kind]"
+          >{{ item.line }}
+</code></pre>
+          <div v-if="diffSnap.truncated" class="m-empty">Diff 较长已截断（手机端上限 64 KB）</div>
+
+          <div class="m-appr-row">
+            <button v-if="diffConfirmRollback" class="m-btn small" @click="diffConfirmRollback = false">取消</button>
+            <button
+              :class="['m-btn', diffConfirmRollback ? 'danger' : 'primary']"
+              :disabled="diffRollingBack || diffSelected.size === 0"
+              @click="executeMobileRollback"
+            >
+              {{
+                diffRollingBack
+                  ? '回滚中…'
+                  : diffConfirmRollback
+                    ? `确认回滚 ${diffSelected.size} 个文件`
+                    : `安全回滚选中 (${diffSelected.size})`
+              }}
+            </button>
+          </div>
+        </template>
+      </div>
+    </div>
 
     <div v-if="confirmHigh" class="m-modal-mask">
       <div class="m-modal">

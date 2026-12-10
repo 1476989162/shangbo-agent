@@ -78,7 +78,20 @@ vi.mock('../providers/gateway', () => ({
 }))
 
 vi.mock('../providers/store', () => ({
-  routingOrder: () => [{ id: 'p1', name: '测试供应商', models: ['m1'] }]
+  routingOrder: () => [{ id: 'p1', name: '测试供应商', models: ['m1'] }],
+  listProviders: () => [
+    {
+      id: 'p-cli',
+      name: '本地 CLI Agent',
+      kind: 'local-cli',
+      baseUrl: '',
+      hasApiKey: true,
+      models: ['claude', 'codex'],
+      enabled: true,
+      priority: 99,
+      headers: { Authorization: 'secret-should-not-leak' }
+    }
+  ]
 }))
 
 vi.mock('../settings', () => ({
@@ -396,5 +409,19 @@ describe('read-only 策略与远程审批收紧 (Ticket 2)', () => {
     )
     expect(blockedRollback.ok).toBe(false)
     expect(blockedRollback.error).toContain('confirm-high')
+
+    // listModels 返回脱敏模型清单，不暴露 baseUrl/headers/hasApiKey
+    const modelsRes = await handleRemoteRequest(req('listModels', {}))
+    expect(modelsRes.ok).toBe(true)
+    const items = modelsRes.data as Record<string, unknown>[]
+    expect(items).toHaveLength(1)
+    expect(items[0]).toEqual({
+      providerId: 'p-cli',
+      providerName: '本地 CLI Agent',
+      kind: 'local-cli',
+      models: ['claude', 'codex']
+    })
+    expect('headers' in items[0]).toBe(false)
+    expect('baseUrl' in items[0]).toBe(false)
   })
 })

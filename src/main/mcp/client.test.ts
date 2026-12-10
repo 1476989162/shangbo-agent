@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { flattenContent, McpClient } from './client'
+import { buildShellCommand, flattenContent, McpClient } from './client'
 
 vi.mock('electron-log/main', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
@@ -19,6 +19,19 @@ rl.on('line', (line) => {
 `;
 
 describe('MCP stdio 客户端', () => {
+  it('.cmd 启动走显式 cmd.exe，不传 shell:true（消除 DEP0190）', () => {
+    const spec = buildShellCommand('npx.cmd', ['-y', '@scope/pkg'])
+    // 顶层是 cmd.exe，且 /c 参数是拼好的命令行——spawn 侧 shell 恒为 false
+    expect(spec.command).toMatch(/cmd\.exe$/i)
+    expect(spec.args[0]).toBe('/d')
+    expect(spec.args[1]).toBe('/s')
+    expect(spec.args[2]).toBe('/c')
+    expect(spec.args[3]).toBe('npx.cmd -y @scope/pkg')
+    // 含空格的参数被引号包住，避免 cmd 分词（MCP 真实参数里 --browserUrl 等无空格）
+    const withSpace = buildShellCommand('npx.cmd', ['-y', '@scope/pkg name'])
+    expect(withSpace.args[3]).toBe('npx.cmd -y "@scope/pkg name"')
+  })
+
   it('握手 + 列工具 + 调工具全链路', async () => {
     const client = await McpClient.start({ command: process.execPath, args: ['-e', FAKE_SERVER] })
     try {

@@ -13,12 +13,20 @@ import { loadNut } from './index'
 
 // 全局急停：切到其他窗口也能中止自动化。Ctrl+Alt+X 无系统冲突、可单手按。
 export const EMERGENCY_STOP_ACCELERATOR = 'CommandOrControl+Alt+X'
+// 主键被其他程序占用时的降级键：Ctrl+Alt+C（同样避开系统快捷键）。
+export const FALLBACK_EMERGENCY_STOP_ACCELERATOR = 'CommandOrControl+Alt+C'
 
-export function getEmergencyStopDisplayLabel(): string {
+const EMERGENCY_STOP_ACCELERATORS = [EMERGENCY_STOP_ACCELERATOR, FALLBACK_EMERGENCY_STOP_ACCELERATOR] as const
+
+export function getEmergencyStopDisplayLabel(accelerator?: string): string {
+  const acc = accelerator ?? activeAccelerator
+  if (acc === FALLBACK_EMERGENCY_STOP_ACCELERATOR) return process.platform === 'darwin' ? 'Cmd+Option+C' : 'Ctrl+Alt+C'
   return process.platform === 'darwin' ? 'Cmd+Option+X' : 'Ctrl+Alt+X'
 }
 
 let emergencyStopRegistered = false
+/** 实际注册成功的 accelerator；主键失败降级备用键时用于如实上报。 */
+let activeAccelerator: string = EMERGENCY_STOP_ACCELERATOR
 
 function globalShortcutSafe(): typeof globalShortcut | null {
   try {
@@ -39,14 +47,15 @@ export function getEmergencyStopState(): {
   const gs = globalShortcutSafe()
   if (gs) {
     try {
-      emergencyStopRegistered = gs.isRegistered(EMERGENCY_STOP_ACCELERATOR)
+      // 只认实际注册成功的那个键；避免备用键生效却上报主键的假象
+      emergencyStopRegistered = gs.isRegistered(activeAccelerator)
     } catch {
       // 查询失败保持本地标记，不伪装
     }
   }
   return {
-    accelerator: EMERGENCY_STOP_ACCELERATOR,
-    displayLabel: getEmergencyStopDisplayLabel(),
+    accelerator: activeAccelerator,
+    displayLabel: getEmergencyStopDisplayLabel(activeAccelerator),
     registered: emergencyStopRegistered
   }
 }
@@ -57,25 +66,33 @@ export function registerEmergencyStop(onTrigger: () => void): boolean {
     emergencyStopRegistered = false
     return false
   }
-  try {
-    if (gs.isRegistered(EMERGENCY_STOP_ACCELERATOR)) {
-      emergencyStopRegistered = true
-      return true
+  // 主键和备用键依次尝试：任一注册成功即视为急停可用，避免主键被占用时完全失效。
+  for (const accelerator of EMERGENCY_STOP_ACCELERATORS) {
+    try {
+      if (gs.isRegistered(accelerator)) {
+        activeAccelerator = accelerator
+        emergencyStopRegistered = true
+        return true
+      }
+      const ok = gs.register(accelerator, onTrigger)
+      if (ok) {
+        activeAccelerator = accelerator
+        emergencyStopRegistered = true
+        return true
+      }
+      log.warn(`[computer] 全局急停热键 ${accelerator} 注册失败（可能被其他程序占用），尝试备用键`)
+    } catch (error) {
+      log.warn(`[computer] 全局急停热键 ${accelerator} 注册异常`, error)
     }
-    const ok = gs.register(EMERGENCY_STOP_ACCELERATOR, onTrigger)
-    emergencyStopRegistered = ok
-    if (!ok) log.warn('[computer] 全局急停热键注册失败（可能被其他程序占用）')
-    return ok
-  } catch (error) {
-    log.warn('[computer] 全局急停热键注册异常', error)
-    emergencyStopRegistered = false
-    return false
   }
+  emergencyStopRegistered = false
+  return false
 }
 
 export function unregisterEmergencyStop(): void {
+  const gs = globalShortcutSafe()
   try {
-    globalShortcutSafe()?.unregister(EMERGENCY_STOP_ACCELERATOR)
+    for (const accelerator of EMERGENCY_STOP_ACCELERATORS) gs?.unregister(accelerator)
   } catch {
     // 退出路径不抛错
   } finally {

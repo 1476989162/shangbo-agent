@@ -16,7 +16,11 @@ import { settleOrphanDelegatedTasks } from './agent/taskDelegation'
 import { mcpManager } from './mcp/manager'
 import { cCoreBridge } from './agent/cCoreBridge'
 import { agentRuntime } from './agent/runtime'
-import { registerEmergencyStop, unregisterEmergencyStop } from './computer/diagnostics'
+import {
+  getEmergencyStopState,
+  registerEmergencyStop,
+  unregisterEmergencyStop
+} from './computer/diagnostics'
 // 固定应用名，让开发态与打包态落在同一个 userData 目录。
 // 否则打包后 productName「尚搏 Agent」会另建一个目录，用户会以为数据丢了。
 // 必须在 requestSingleInstanceLock 之前调用——单实例锁文件也在 userData 下。
@@ -87,7 +91,10 @@ if (!gotLock) {
           log.warn('[app] 全局急停执行失败', error)
         }
       })
-      log.info(`[app] 全局急停热键${ok ? '已注册 (Ctrl+Alt+X)' : '注册失败（可能被占用）'}`)
+      const stopState = getEmergencyStopState()
+      log.info(
+        `[app] 全局急停热键${ok ? `已注册 (${stopState.displayLabel})` : '注册失败（主键与备用键均被占用）'}`
+      )
     } catch (error) {
       log.warn('[app] 全局急停注册异常（不影响主流程）', error)
     }

@@ -46,6 +46,23 @@ function needsShell(command: string): boolean {
 }
 
 /**
+ * Windows 下启动 .cmd/.bat 的命令行构造。
+ *
+ * 不用 spawn(..., { shell: true })：Node 20+ 会在 args 与 shell 同传时抛 DEP0190
+ * （参数未经转义直接拼接，存在命令注入风险）。这里显式拉起 cmd.exe，并把整条
+ * 命令作为 /c 的唯一参数，shell 恒为 false——既保留 .cmd 可执行能力，又不踩警告。
+ *
+ * cmd 的 /s /c 引号规则：把整条命令作为 /c 的单个参数传入即可，cmd 自己解析；
+ * 参数含空格时用双引号包裹，内部绝不再加转义（否则 npx 收到的参数会带反斜杠）。
+ */
+export function buildShellCommand(command: string, args: string[]): { command: string; args: string[] } {
+  const comspec = process.env.ComSpec || 'cmd.exe'
+  const part = (a: string) => (/\s/.test(a) ? `"${a}"` : a)
+  const line = [command, ...args].map(part).join(' ')
+  return { command: comspec, args: ['/d', '/s', '/c', line] }
+}
+
+/**
  * 终止整棵进程树（Windows）。
  *
  * 为什么不用 proc.kill()：npx 启动的 MCP 服务实际是
@@ -100,11 +117,14 @@ export class McpClient {
   }
 
   static async start(options: SpawnOptions): Promise<McpClient> {
-    const proc = spawn(options.command, options.args, {
+    // .cmd/.bat 走显式 cmd.exe（shell:false），其余直接 spawn，彻底不传 shell 选项
+    const spawnSpec = needsShell(options.command)
+      ? buildShellCommand(options.command, options.args)
+      : { command: options.command, args: options.args }
+    const proc = spawn(spawnSpec.command, spawnSpec.args, {
       env: { ...process.env, ...(options.env ?? {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-      shell: needsShell(options.command)
+      windowsHide: true
     })
     const client = new McpClient(proc)
     proc.stdout?.on('data', (chunk: Buffer) => client.onData(chunk.toString('utf8')))

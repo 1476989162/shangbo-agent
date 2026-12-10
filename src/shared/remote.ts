@@ -25,7 +25,8 @@ export const RemoteOpSchema = z.enum([
   'listActiveRuns',
   'getGitDiff',
   'rollbackFiles',
-  'setConversationModel'
+  'setConversationModel',
+  'listModels'
 ])
 
 export type RemoteOp = z.infer<typeof RemoteOpSchema>
@@ -66,6 +67,7 @@ const CancelQueuedParams = z
   .strict()
 const ListApprovalsParams = z.object({}).strict()
 const ListActiveRunsParams = z.object({}).strict()
+const ListModelsParams = z.object({}).strict()
 const GetGitDiffParams = z
   .object({
     conversationId: z.string().min(1),
@@ -103,7 +105,8 @@ export const RemoteParamsSchemas = {
   listActiveRuns: ListActiveRunsParams,
   getGitDiff: GetGitDiffParams,
   rollbackFiles: RollbackFilesParams,
-  setConversationModel: SetConversationModelParams
+  setConversationModel: SetConversationModelParams,
+  listModels: ListModelsParams
 } as const
 
 export const RemoteRequestSchema = z.object({
