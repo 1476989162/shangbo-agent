@@ -21,6 +21,7 @@ import {
   registerEmergencyStop,
   unregisterEmergencyStop
 } from './computer/diagnostics'
+import { parseCliExecArgs, runCliExecMode } from './cliExec'
 // 固定应用名，让开发态与打包态落在同一个 userData 目录。
 // 否则打包后 productName「尚搏 Agent」会另建一个目录，用户会以为数据丢了。
 // 必须在 requestSingleInstanceLock 之前调用——单实例锁文件也在 userData 下。
@@ -30,6 +31,10 @@ app.setName('shangbo-agent')
 // scheme 处理，<img src="shangbo-image://..."> 会直接加载失败。
 registerImageProtocol()
 
+const cliExecOpts = parseCliExecArgs(process.argv)
+if (cliExecOpts) {
+  void runCliExecMode(cliExecOpts)
+} else {
 // 单实例：第二次启动时唤出已有窗口，而不是再开一个进程
 const gotLock = app.requestSingleInstanceLock()
 
@@ -125,3 +130,4 @@ if (!gotLock) {
   app.on('will-quit', () => {
     unregisterEmergencyStop()
   })}
+}
