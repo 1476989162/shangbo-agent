@@ -43,6 +43,7 @@ import { auditHardLines } from './safety'
 import { SPAWN_SUBAGENT_SCHEMA } from './subagent'
 import type { ToolOutcome } from './toolOutcome'
 import { isReadOnlyToolName, normalizeToolConcurrency, runToolBatch } from './toolScheduler'
+import { adviseFromBrain, recordToBrain } from './memagentFfi'
 import { resolveAgentMode } from './wishMode'
 import { buildWorkModeDirective } from './workMode'
 
@@ -505,6 +506,11 @@ export async function runAgentLoop(
     // 本轮运行时上下文：随触发词/模式变化的动态内容全部收敛到这里，
     // 最终拼到当前 user 消息块里，不进 system——system 跨步、跨轮保持字节稳定。
     const runtimeSections: string[] = []
+    const failedToolsInTurn = new Set<string>()
+    const brainAdvice = adviseFromBrain(triggerText)
+    if (brainAdvice) {
+      runtimeSections.push(`【历史踩坑与经验提醒】\n${brainAdvice}`)
+    }
 
     // 许愿闭环：把当前分支的真实 diff 作为“改动证据”注入，避免模型只凭记忆总结。
     if (
@@ -1195,6 +1201,12 @@ export async function runAgentLoop(
         }))
 
         for (const { call, result } of settled) {
+          if (result.isError) {
+            failedToolsInTurn.add(call.name)
+            recordToBrain(triggerText, call.name, true, String(result.content ?? '').slice(0, 400))
+          } else if (failedToolsInTurn.delete(call.name)) {
+            recordToBrain(triggerText, call.name, false, `${call.name} 调整后执行成功`)
+          }
           // 工具结果截图落盘后只保留相对路径，避免把数 MB base64 写进 SQLite 与渲染进程内存。
           const storedImage = result.image
             ? await saveDataUrlImage(conversation.id, result.image)

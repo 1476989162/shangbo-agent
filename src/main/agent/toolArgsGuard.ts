@@ -31,7 +31,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * 检查工具入参是否为“包装过的畸形参数”。
  * 命中返回纠正指令；正常参数（即使业务字段不全）返回 null。
  */
-export function detectMalformedToolArgs(input: unknown): GuardHit | null {
+export function detectMalformedToolArgs(input: unknown, toolName = ''): GuardHit | null {
   if (!isPlainObject(input)) return null
 
   const keys = Object.keys(input)
@@ -50,6 +50,10 @@ export function detectMalformedToolArgs(input: unknown): GuardHit | null {
     '请把内容放到正确的字段里，例如 write_file 用 {"path": "...", "content": "..."}；',
     'content 中的换行、引号、反斜杠必须按 JSON 规则转义（\\n、\\"、\\\\），',
     '不要先手写一层 JSON 字符串再塞进某个字段。',
+    // write_file 的 __raw 多半是单次输出过长被截断：给出「先骨架后 patch_file」的可照抄自救步骤。
+    toolName === 'write_file'
+      ? '\n参数 JSON 不完整（通常由单次输出过长截断导致），请勿重试整份写入；先用 write_file 写骨架，再用 patch_file 分段补全。'
+      : '',
     rawText ? `\n收到的畸形参数片段：${rawText.slice(0, 300)}` : ''
   ].join('')
 

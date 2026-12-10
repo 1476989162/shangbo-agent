@@ -1197,11 +1197,10 @@ export class AgentRuntime {
     // 参数结构守卫：模型偶尔把参数塞进 __raw/_raw 包装（或 provider 解析失败兜底成那样）。
     // 原样执行只会报"参数错误"，模型看不懂怎么改就会重复犯错；这里直接回灌可照抄的纠正指令。
     // 放在所有分发之前，畸形参数根本不进工具/审批流程。
-    const malformed = detectMalformedToolArgs(call.input)
+    const malformed = detectMalformedToolArgs(call.input, call.name)
     if (malformed) {
       return { content: `工具参数错误，未执行。${malformed.correction}`, isError: true }
     }
-
     // 子智能体派发：不走静态注册表，直接进父回合的有界子循环。
     if (call.name === SPAWN_TOOL_NAME) {
       return this.runSubagentCall(runId, messageId, call, conversationId, workingDirectory, emit, controller, onNotify, onUsage)
