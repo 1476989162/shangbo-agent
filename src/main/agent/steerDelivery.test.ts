@@ -308,7 +308,6 @@ describe('中途指导真实送达 (steer delivery)', () => {
     expect(streamMock.mock.calls.length).toBe(1)
   })
 
-
   it('多步工具循环中指导持续生效，不会“阅后即焚”，且独立出现在末尾 user 消息中', async () => {
     const userMessage = makeUserMessage('u1', '重构这个模块')
     ;(globalThis as any).__path = [userMessage]
@@ -379,5 +378,4 @@ describe('中途指导真实送达 (steer delivery)', () => {
     expect(step3LastText).toContain('2. 补上单元测试')
     expect(step3LastText).not.toContain('<runtime_context>')
   })
-
 })
