@@ -146,6 +146,8 @@ export class AgentRuntime {
   private queues = new Map<string, QueuedRun[]>()
   /** 会话 id → 中途指导（steer）：排队消息转指导后暂存，主循环每轮开跑前取走拼进系统提示。 */
   private steeringNotes = new Map<string, string[]>()
+  /** 已转为指导的用户消息 ID：防止前端快速双击重复注入同一条指导。 */
+  private steeredMessageIds = new Set<string>()
   /**
    * runId → 本轮实际生效的模式。
    * auto 模式的判定发生在回合开始，工具审批必须复用同一个结果，
@@ -650,11 +652,13 @@ export class AgentRuntime {
   steerRunningRound(conversationId: string, userMessageId: string): boolean {
     const running = [...this.runs.values()].find((r) => r.conversationId === conversationId)
     if (!running) return false
+    if (this.steeredMessageIds.has(userMessageId)) return false
     const queue = this.queues.get(conversationId)
     const item = queue?.find((q) => q.userMessageId === userMessageId)
     const message = item ? repo.getMessage(item.userMessageId) : repo.getMessage(userMessageId)
     const text = message?.blocks.find((b) => b.type === 'text')?.text?.trim()
     if (!text) return false
+    this.steeredMessageIds.add(userMessageId)
     const guidance = this.steeringNotes.get(conversationId) ?? []
     guidance.push(text)
     this.steeringNotes.set(conversationId, guidance)
