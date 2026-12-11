@@ -1,0 +1,9 @@
+[package]
+name = "shangbo-agent-delivery-check"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "cargo-check/lib.rs"
+
+[dependencies]

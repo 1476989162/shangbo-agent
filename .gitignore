@@ -1,4 +1,6 @@
 node_modules/
+# Rust 交付冒烟测试的编译产物（根目录 cargo test）
+target/
 out/
 dist/
 dist-mobile/
