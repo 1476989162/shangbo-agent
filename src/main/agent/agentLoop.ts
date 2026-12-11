@@ -102,7 +102,31 @@ function scheduleBackgroundMemoryWork(userText: string, assistantText: string): 
     })()
   })
 }
-
+/**
+ * 把本轮累计的用户中途指导以独立高优先级 user 指令注入到消息末尾（不埋进 <runtime_context>）。
+ * - 末条消息本就是 user（首步或已有尾部 user 反馈）：追加为末尾独立 text 块，避免产生连续 user 消息。
+ * - 末条消息是 tool / assistant（多步工具循环或收尾前迟到指导续跑）：在末尾新增一条 user 消息，
+ *   让模型在最新工具结果或刚生成的回复之后直接看到最高优先级指导。
+ */
+export function appendSteeringDirective(
+  messages: LLMMessage[],
+  steeringNotes: readonly string[]
+): LLMMessage[] {
+  if (steeringNotes.length === 0) return messages
+  const directive =
+    `【用户中途指导（最高优先级，本轮剩余步骤必须严格遵守）】\n` +
+    steeringNotes.map((s, i) => `${i + 1}. ${s}`).join('\n') +
+    `\n请立即按上述最新指导调整后续动作；若与原计划冲突，以最新指导为准。`
+  const last = messages[messages.length - 1]
+  if (last && last.role === 'user') {
+    return [
+      ...messages.slice(0, -1),
+      { ...last, blocks: [...last.blocks, { type: 'text', text: directive }] }
+    ]
+  }
+  return [...messages, { role: 'user', blocks: [{ type: 'text', text: directive }] }]
+}
+  
 /** 因"迟到指导"续跑的轮次上限：防止模型每轮都不调工具时无限空转烧 Token。 */
 export const MAX_STEER_RESUMES = 3
 
@@ -425,6 +449,8 @@ export async function runAgentLoop(
      * 这里把取到的指导暂存，收尾分支若发现还有没消费的指导，就不收尾、再跑一步。
      */
     let carrySteering: string[] = []
+    /** 本轮已送达并持续生效的中途指导：跨多步工具循环持久保留，避免“阅后即焚”。 */
+    const appliedSteering: string[] = []
     /** 因"迟到指导"续跑的次数上限：防止模型每轮都不调工具时无限空转烧 Token。 */
     let steerResumeCount = 0
     let wishRetryCount = 0
@@ -812,17 +838,16 @@ export async function runAgentLoop(
         // 中途指导：用户在排队消息上点"指导当前轮"，下一轮请求即带上，不等前面的跑完。
         // carrySteering 承接"上一轮本已准备收尾、但收尾前又收到指导"而续跑的补丁：
         // 那批指导在收尾分支已从 hooks 取走，必须在这里带回来，否则就丢了。
-        const steering = [...carrySteering, ...hooks.takeSteeringNotes(conversation.id)]
+        const freshSteering = [...carrySteering, ...hooks.takeSteeringNotes(conversation.id)]
         carrySteering = []
-        // system 已冻结：裁剪提示与中途指导下沉到当前 user 消息块，保持前缀字节稳定
+        for (const note of freshSteering) {
+          const trimmed = note.trim()
+          if (trimmed) appliedSteering.push(trimmed)
+        }
+        // system 已冻结：裁剪提示下沉到运行时上下文，中途指导独立放到消息末尾以保持高优先级与跨步持久化
         const stepNotices: string[] = []
         if (context.omittedTurns > 0) {
           stepNotices.push(`（最早 ${context.omittedTurns} 轮历史已省略，如需请向用户确认。）`)
-        }
-        if (steering.length > 0) {
-          stepNotices.push(
-            `【用户中途指导（必须优先遵守，后续动作按此调整）】\n${steering.map((s, i) => `${i + 1}. ${s}`).join('\n')}`
-          )
         }
         const runtimeStepNote = [staticRuntimeNote, ...stepNotices].filter(Boolean).join('\n\n')
 
@@ -840,6 +865,8 @@ export async function runAgentLoop(
           messages = [...messages, { role: 'user', blocks: [{ type: 'text', text: pendingUserFeedback }] }]
           pendingUserFeedback = null
         }
+        // 中途指导始终挂在消息最末尾（跳出 <runtime_context>），并在本轮所有后续步骤中持续生效
+        messages = appendSteeringDirective(messages, appliedSteering)
 
         const toolUses: { id: string; name: string; input: unknown }[] = []
 
@@ -1279,9 +1306,16 @@ export async function runAgentLoop(
           await hydrateContextImages(contextNow)
           // contextNow.messages 已含裁剪截断后的 inMemoryNow，禁止再拼第二份
           //（同主循环：重复 tool_use_id 会 400，且绕过截断）。
-          const contMessages: LLMMessage[] = attachRuntimeNote(
-            attachMemoryNote([...contextNow.messages], memoryNote),
-            staticRuntimeNote
+          for (const note of hooks.takeSteeringNotes(conversation.id)) {
+            const trimmed = note.trim()
+            if (trimmed) appliedSteering.push(trimmed)
+          }
+          const contMessages: LLMMessage[] = appendSteeringDirective(
+            attachRuntimeNote(
+              attachMemoryNote([...contextNow.messages], memoryNote),
+              staticRuntimeNote
+            ),
+            appliedSteering
           )
           const continued: { id: string; name: string; input: unknown }[] = []
           let contStop = 'stop'
