@@ -307,4 +307,77 @@ describe('中途指导真实送达 (steer delivery)', () => {
     // 已停止：不为指导额外发起请求，只有首跑那一次
     expect(streamMock.mock.calls.length).toBe(1)
   })
+
+
+  it('多步工具循环中指导持续生效，不会“阅后即焚”，且独立出现在末尾 user 消息中', async () => {
+    const userMessage = makeUserMessage('u1', '重构这个模块')
+    ;(globalThis as any).__path = [userMessage]
+
+    const requests: any[] = []
+    // 第 1 步：调工具 1
+    streamScripts.push(async function* () {
+      requests.push((streamMock.mock.calls[0] as unknown as any[])[0])
+      yield { type: 'tool_use', id: 't1', name: 'read_file', input: { path: 'a.ts' } }
+      yield { type: 'stop', reason: 'tool_use' }
+    })
+    // 第 2 步：拿到指导 #1 后再调工具 2
+    streamScripts.push(async function* () {
+      requests.push((streamMock.mock.calls[1] as unknown as any[])[0])
+      yield { type: 'tool_use', id: 't2', name: 'read_file', input: { path: 'b.ts' } }
+      yield { type: 'stop', reason: 'tool_use' }
+    })
+    // 第 3 步：收尾
+    streamScripts.push(async function* () {
+      requests.push((streamMock.mock.calls[2] as unknown as any[])[0])
+      yield { type: 'text', text: '已按指导完成' }
+      yield { type: 'stop', reason: 'stop' }
+    })
+
+    let takeCount = 0
+    const hooks = baseHooks()
+    hooks.takeSteeringNotes = () => {
+      takeCount++
+      // 第 2 步前收到指导 #1，第 3 步前收到指导 #2
+      if (takeCount === 2) return ['禁止修改公共接口签名']
+      if (takeCount === 3) return ['补上单元测试']
+      return []
+    }
+
+    await runAgentLoop(
+      hooks as any,
+      'run-4',
+      { ...baseConversation },
+      userMessage,
+      { providerId: 'p1', model: 'mock-model' },
+      (() => {}) as any,
+      new AbortController(),
+      { effectiveMode: 'chat' }
+    )
+
+    expect(streamMock.mock.calls.length).toBe(3)
+
+    // 第 2 步请求：包含指导 #1，且位于末尾独立的 user 消息里（不埋在 <runtime_context>）
+    const step2Msgs = requests[1].messages as any[]
+    const step2Last = step2Msgs[step2Msgs.length - 1]
+    expect(step2Last.role).toBe('user')
+    const step2LastText = step2Last.blocks
+      .filter((b: any) => b.type === 'text')
+      .map((b: any) => b.text as string)
+      .join('\n')
+    expect(step2LastText).toContain('禁止修改公共接口签名')
+    expect(step2LastText).not.toContain('<runtime_context>')
+
+    // 第 3 步请求：指导 #1 仍持续存在（未“阅后即焚”），且与新到的指导 #2 按序累积
+    const step3Msgs = requests[2].messages as any[]
+    const step3Last = step3Msgs[step3Msgs.length - 1]
+    expect(step3Last.role).toBe('user')
+    const step3LastText = step3Last.blocks
+      .filter((b: any) => b.type === 'text')
+      .map((b: any) => b.text as string)
+      .join('\n')
+    expect(step3LastText).toContain('1. 禁止修改公共接口签名')
+    expect(step3LastText).toContain('2. 补上单元测试')
+    expect(step3LastText).not.toContain('<runtime_context>')
+  })
+
 })
