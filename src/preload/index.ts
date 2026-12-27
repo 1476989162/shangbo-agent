@@ -75,6 +75,9 @@ const api: ShangboApi = {
     info: () => ipcRenderer.invoke(IPC.appInfo),
     contextStatics: () => ipcRenderer.invoke(IPC.appContextStatics),
     getGitBranch: (dir: string | null) => ipcRenderer.invoke(IPC.appGitBranch, dir),
+    listGitBranches: (dir: string | null) => ipcRenderer.invoke(IPC.appGitBranches, dir),
+    switchGitBranch: (dir: string | null, branch: string) =>
+      ipcRenderer.invoke(IPC.appGitSwitchBranch, dir, branch),
     getGitDiff: (dir: string | null) => ipcRenderer.invoke(IPC.appGitDiff, dir),
     getGitStatus: (dir: string | null) => ipcRenderer.invoke(IPC.appGitStatus, dir),
     getGitDiffSummary: (dir: string | null, maxPatchBytes?: number) =>

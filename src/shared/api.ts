@@ -129,6 +129,8 @@ export interface ShangboApi {
     info(): Promise<AppInfo>
     contextStatics(): Promise<ContextStatics>
     getGitBranch(dir: string | null): Promise<string>
+    listGitBranches(dir: string | null): Promise<string[]>
+    switchGitBranch(dir: string | null, branch: string): Promise<{ ok: boolean; branch?: string; error?: string }>
     getGitDiff(dir: string | null): Promise<string>
     getGitStatus(dir: string | null): Promise<string>
     getGitDiffSummary(dir: string | null, maxPatchBytes?: number): Promise<WorkspaceDiffSnapshot>

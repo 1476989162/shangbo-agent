@@ -510,6 +510,60 @@ export function registerIpcHandlers(): void {
     }
   })
 
+  ipcMain.handle(IPC.appGitBranches, async (_event, dir: unknown) => {
+    const parsed = z.string().nullable().safeParse(dir)
+    if (!parsed.success || !parsed.data) return []
+    try {
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      const exec = promisify(execFile)
+      const { stdout } = await exec('git', ['branch', '--format=%(refname:short)'], {
+        cwd: parsed.data,
+        timeout: 3000
+      })
+      return stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+    } catch {
+      return []
+    }
+  })
+
+  ipcMain.handle(IPC.appGitSwitchBranch, async (_event, dir: unknown, branchRaw: unknown) => {
+    const parsedDir = z.string().nullable().safeParse(dir)
+    const parsedBranch = z
+      .string()
+      .trim()
+      .min(1)
+      .max(255)
+      .refine((v) => !v.startsWith('-'), '非法分支名')
+      .safeParse(branchRaw)
+    if (!parsedDir.success || !parsedDir.data) {
+      return { ok: false, error: '当前会话尚未绑定本地工程目录' }
+    }
+    if (!parsedBranch.success) {
+      return { ok: false, error: '无效的分支名称' }
+    }
+    try {
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      const exec = promisify(execFile)
+      await exec('git', ['switch', parsedBranch.data], {
+        cwd: parsedDir.data,
+        timeout: 5000
+      })
+      const { stdout } = await exec('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+        cwd: parsedDir.data,
+        timeout: 2000
+      })
+      return { ok: true, branch: stdout.trim() || parsedBranch.data }
+    } catch (error) {
+      const errObj = error as { stderr?: string; message?: string }
+      return { ok: false, error: (errObj.stderr || errObj.message || '切换分支失败').trim() }
+    }
+  })
+
   ipcMain.handle(IPC.appGitDiff, async (_event, dir: unknown) => {
     const parsed = z.string().nullable().safeParse(dir)
     if (!parsed.success || !parsed.data) return ''

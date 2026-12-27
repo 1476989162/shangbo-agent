@@ -48,6 +48,10 @@ const editing = ref<{ parentId: string | null } | null>(null)
 const modelMenuOpen = ref(false)
 const effortMenuOpen = ref(false)
 const contextWindowOpen = ref(false)
+const branchMenuOpen = ref(false)
+const gitBranches = ref<string[]>([])
+const branchLoading = ref(false)
+const branchError = ref<string | null>(null)
 const mcpExpanded = ref(false)
 const memoryExpanded = ref(false)
 const modelSearchQuery = ref('')
@@ -513,11 +517,64 @@ function flushDraft(conversationId: string | null): void {
   saveDraft(draftByConversation, conversationId, draft.value)
 }
 
+async function toggleBranchMenu(): Promise<void> {
+  const next = !branchMenuOpen.value
+  branchMenuOpen.value = next
+  branchError.value = null
+  if (!next) return
+  modelMenuOpen.value = false
+  effortMenuOpen.value = false
+  contextWindowOpen.value = false
+  const dir = store.activeConversation?.workingDir ?? null
+  if (!dir) {
+    gitBranches.value = []
+    return
+  }
+  branchLoading.value = true
+  try {
+    gitBranches.value = await window.shangbo.app.listGitBranches(dir)
+  } catch {
+    gitBranches.value = []
+  } finally {
+    branchLoading.value = false
+  }
+}
+
+async function selectGitBranch(branch: string): Promise<void> {
+  const dir = store.activeConversation?.workingDir ?? null
+  if (!dir) {
+    branchMenuOpen.value = false
+    return
+  }
+  if (branch === store.currentBranch) {
+    branchMenuOpen.value = false
+    return
+  }
+  branchError.value = null
+  try {
+    const res = await window.shangbo.app.switchGitBranch(dir, branch)
+    if (res.ok) {
+      store.currentBranch = res.branch || branch
+      branchMenuOpen.value = false
+    } else {
+      branchError.value = res.error || '切换分支失败'
+    }
+  } catch (err) {
+    branchError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+function closeBranchMenuOnOutsideClick(): void {
+  if (branchMenuOpen.value) branchMenuOpen.value = false
+}
+
 watch(
   () => store.activeConversationId,
   (nextId, prevId) => {
     flushDraft(prevId ?? null)
     editing.value = null
+    branchMenuOpen.value = false
+    branchError.value = null
     draft.value = readDraft(draftByConversation, nextId)
     // 待发图片不做跨会话搬运：它们的 objectURL 与体积都只属于原会话，切走即回收
     clearPendingImages()
@@ -530,9 +587,11 @@ watch(
 onMounted(() => {
   void loadContextBudgetSetting()
   void loadContextStatics()
+  document.addEventListener('click', closeBranchMenuOnOutsideClick)
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('click', closeBranchMenuOnOutsideClick)
   flushDraft(store.activeConversationId)
   if (imageHintTimer) clearTimeout(imageHintTimer)
   clearPendingImages()
@@ -577,16 +636,49 @@ defineExpose({ editMessage, setDraft })
                 </button>
               </div>
 
-              <!-- Git 分支 -->
-              <span class="context-tag branch-tag" title="当前 Git 分支">
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-                  <circle cx="4.5" cy="4.5" r="2" stroke="currentColor" stroke-width="1.2" />
-                  <circle cx="4.5" cy="11.5" r="2" stroke="currentColor" stroke-width="1.2" />
-                  <circle cx="11.5" cy="6.5" r="2" stroke="currentColor" stroke-width="1.2" />
-                  <path d="M4.5 6.5v3M11.5 8.5v1a2 2 0 01-2 2H6.5" stroke="currentColor" stroke-width="1.2" />
-                </svg>
-                {{ store.currentBranch || t('composer.noGit') }}
-              </span>
+              <!-- Git 分支选择器 -->
+              <div class="branch-picker">
+                <button
+                  type="button"
+                  class="context-tag branch-tag branch-btn"
+                  :class="{ active: branchMenuOpen }"
+                  title="点击切换当前工作区的 Git 分支"
+                  @click.stop="toggleBranchMenu"
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                    <circle cx="4.5" cy="4.5" r="2" stroke="currentColor" stroke-width="1.2" />
+                    <circle cx="4.5" cy="11.5" r="2" stroke="currentColor" stroke-width="1.2" />
+                    <circle cx="11.5" cy="6.5" r="2" stroke="currentColor" stroke-width="1.2" />
+                    <path d="M4.5 6.5v3M11.5 8.5v1a2 2 0 01-2 2H6.5" stroke="currentColor" stroke-width="1.2" />
+                  </svg>
+                  <span>{{ store.currentBranch || t('composer.noGit') }}</span>
+                  <span class="branch-caret">{{ branchMenuOpen ? '▴' : '▾' }}</span>
+                </button>
+                <div v-if="branchMenuOpen" class="branch-dropdown" @click.stop>
+                  <div class="branch-dropdown-head">
+                    <span>分支选择</span>
+                    <span class="branch-current-badge">当前：{{ store.currentBranch || t('composer.noGit') }}</span>
+                  </div>
+                  <div v-if="branchLoading" class="branch-empty">正在读取本地分支…</div>
+                  <div v-else-if="gitBranches.length === 0" class="branch-empty">
+                    未能读取分支列表：当前工作区不是 Git 仓库，或尚未绑定本地工程目录。
+                  </div>
+                  <div v-else class="branch-list">
+                    <button
+                      v-for="b in gitBranches"
+                      :key="b"
+                      type="button"
+                      class="branch-option"
+                      :class="{ selected: b === store.currentBranch }"
+                      @click="selectGitBranch(b)"
+                    >
+                      <span class="branch-dot">{{ b === store.currentBranch ? '●' : '○' }}</span>
+                      <span class="branch-option-name">{{ b }}</span>
+                    </button>
+                  </div>
+                  <div v-if="branchError" class="branch-error">{{ branchError }}</div>
+                </div>
+              </div>
 
               <!-- Worktree 隔离分支开关 -->
               <label class="context-tag worktree-tag" title="开启/关闭 worktree 隔离模式">
@@ -1201,8 +1293,111 @@ defineExpose({ editMessage, setDraft })
   color: var(--danger);
 }
 
+.branch-picker {
+  position: relative;
+  display: inline-flex;
+}
+
 .branch-tag {
   font-family: var(--font-mono);
+}
+
+.branch-btn {
+  cursor: pointer;
+}
+
+.branch-btn.active,
+.branch-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.branch-caret {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.branch-dropdown {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  min-width: 240px;
+  max-width: 340px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+  z-index: 40;
+}
+
+.branch-dropdown-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.branch-current-badge {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+
+.branch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.branch-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.branch-option:hover {
+  background: var(--bg-hover);
+}
+
+.branch-option.selected {
+  color: var(--accent);
+  background: var(--accent-soft, rgba(216, 179, 106, 0.14));
+}
+
+.branch-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-empty {
+  padding: 6px 4px;
+  font-size: 12px;
+  color: var(--text-subtle);
+}
+
+.branch-error {
+  margin-top: 6px;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--danger);
+  word-break: break-word;
 }
 
 .worktree-tag {

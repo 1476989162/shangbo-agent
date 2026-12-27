@@ -43,6 +43,8 @@ export const IPC = {
   appInfo: 'app:info',
   appContextStatics: 'app:contextStatics',
   appGitBranch: 'git:branch',
+  appGitBranches: 'git:branches',
+  appGitSwitchBranch: 'git:switchBranch',
   appGitDiff: 'git:diff',
   appGitStatus: 'git:status',
   appGitDiffSummary: 'git:diffSummary',
