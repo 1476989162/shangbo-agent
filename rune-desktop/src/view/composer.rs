@@ -261,8 +261,6 @@ pub(super) fn composer(s: &AppState, t: &Palette) -> El {
         .key("composer-input")
         .label("给尚搏发消息")
         .w_full()
-        .min_h(56.0)
-        .max_h(160.0)
         .fill(Color::TRANSPARENT)
         .color(t.text)
         .placeholder(placeholder, t.subtle)
@@ -297,6 +295,9 @@ pub(super) fn composer(s: &AppState, t: &Palette) -> El {
             },
         )
         .on_submit(|s: &mut AppState, _tx: &mut Tx| s.send_draft());
+    // 长文本内部滚动：auto_grow 把字段放进滚动视口，超过 max_lines 后视口内滚动且光标保持可见；
+    // 外层 min_h/max_h 覆盖回原 bounds（56/160），短文本高度不变，长文本不再溢出压住底栏。
+    let input = rune::auto_grow(input, 3, 7).min_h(56.0).max_h(160.0);
 
     let send_button = if streaming {
         // 生成中（对齐 Electron ComposerPanel）：保留「停止」按钮，同时给出「排队发送」——

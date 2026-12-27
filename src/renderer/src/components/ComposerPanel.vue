@@ -1580,6 +1580,7 @@ defineExpose({ editMessage, setDraft })
   line-height: 1.5;
   min-height: 28px;
   max-height: 220px;
+  overflow-y: auto;
   padding: 2px 0 8px;
 }
 
