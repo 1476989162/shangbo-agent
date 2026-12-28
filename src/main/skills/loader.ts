@@ -61,26 +61,30 @@ export async function scanSkillPack(root: string): Promise<SkillPack | null> {
     return null
   }
   const routerMeta = parseFrontmatter(router)
-  const skills: SkillMeta[] = []
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    const skillFile = join(normRoot, entry.name, 'SKILL.md')
-    try {
-      const st = await stat(skillFile)
-      if (!st.isFile()) continue
-      const raw = await readFile(skillFile, 'utf8')
-      const meta = parseFrontmatter(raw)
-      skills.push({
-        id: entry.name,
-        name: meta.name || entry.name,
-        description: meta.description || '',
-        entry: skillFile,
-        packRoot: normRoot
+  // 子目录并行 stat+读取（旧代码逐个串行；技能包常有数十个子目录，冷扫描时逐个等磁盘）
+  const metas = await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory())
+      .map(async (entry): Promise<SkillMeta | null> => {
+        const skillFile = join(normRoot, entry.name, 'SKILL.md')
+        try {
+          const st = await stat(skillFile)
+          if (!st.isFile()) return null
+          const raw = await readFile(skillFile, 'utf8')
+          const meta = parseFrontmatter(raw)
+          return {
+            id: entry.name,
+            name: meta.name || entry.name,
+            description: meta.description || '',
+            entry: skillFile,
+            packRoot: normRoot
+          }
+        } catch {
+          return null
+        }
       })
-    } catch {
-      continue
-    }
-  }
+  )
+  const skills = metas.filter((m): m is SkillMeta => m !== null)
   skills.sort((a, b) => a.id.localeCompare(b.id, 'zh-CN'))
   return { root: normRoot, name: routerMeta.name || basename(normRoot), router, skills }
 }
@@ -95,15 +99,18 @@ export function skillDirs(): string[] {
 export async function scanAllSkillPacks(): Promise<SkillPack[]> {
   const cached = getCachedSkillPacksSync()
   if (cached) return cached
-  const out: SkillPack[] = []
-  for (const dir of skillDirs()) {
-    try {
-      const pack = await scanSkillPack(dir)
-      if (pack) out.push(pack)
-    } catch (error) {
-      log.warn(`[skills] 扫描技能包失败：${dir}：${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
+  // 各技能包并行扫描，结果保持 skillDirs 配置顺序
+  const scanned = await Promise.all(
+    skillDirs().map(async (dir): Promise<SkillPack | null> => {
+      try {
+        return await scanSkillPack(dir)
+      } catch (error) {
+        log.warn(`[skills] 扫描技能包失败：${dir}：${error instanceof Error ? error.message : String(error)}`)
+        return null
+      }
+    })
+  )
+  const out = scanned.filter((pack): pack is SkillPack => pack !== null)
   setCachedSkillPacks(out)
   return out
 }

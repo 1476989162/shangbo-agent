@@ -186,9 +186,12 @@ export interface BuiltContext {
  * 里的图片永远不会被读进内存。
  */
 export async function hydrateContextImages(context: BuiltContext): Promise<BuiltContext> {
-  for (const message of context.messages) {
-    message.blocks = await hydrateImages(message.blocks)
-  }
+  // 跨消息并行水合：各消息互不依赖，结果仍按消息顺序（只改各自 blocks）
+  await Promise.all(
+    context.messages.map(async (message) => {
+      message.blocks = await hydrateImages(message.blocks)
+    })
+  )
   return context
 }
 
@@ -217,6 +220,9 @@ export function buildContext(
     estimateTokens(options.system) + (options.extraTokens ?? 0) + summaryTokens
 
   const kept: Message[][] = []
+  // 与 kept 平行存放各轮已算好的 token 估算：避免选中环节算完后，
+  // 最新轮检查与压缩后重算再把所有轮 estimateTurn 重跑 2-3 遍
+  const keptTokens: number[] = []
   let used = systemTokens
 
   for (let index = turns.length - 1; index >= 0; index--) {
@@ -228,6 +234,7 @@ export function buildContext(
 
     used += turnTokens
     kept.unshift(turn)
+    keptTokens.unshift(turnTokens)
   }
 
   // 最新一轮单独就可能超预算（许愿模式一轮 120 步）：
@@ -237,12 +244,14 @@ export function buildContext(
   let compressedInTurn = false
   const latestTurnIndex = kept.length - 1
   const latestTurnTokens =
-    latestTurnIndex >= 0 ? estimateTurn(kept[latestTurnIndex], maxChars) : 0
+    latestTurnIndex >= 0 ? (keptTokens[latestTurnIndex] ?? 0) : 0
   if (latestTurnIndex >= 0 && latestTurnTokens > options.budgetTokens * 0.6) {
     const compressed = compressTurnToolResults(kept[latestTurnIndex], maxChars, keepRecent)
     if (compressed.changed) {
       kept[latestTurnIndex] = compressed.turn
-      used = systemTokens + kept.reduce((sum, turn) => sum + estimateTurn(turn, maxChars), 0)
+      // 压缩只改了最新轮：只重算它，其余轮复用选中时的估算
+      keptTokens[latestTurnIndex] = estimateTurn(kept[latestTurnIndex], maxChars)
+      used = systemTokens + keptTokens.reduce((sum, tokens) => sum + tokens, 0)
       compressedInTurn = true
     }
   }

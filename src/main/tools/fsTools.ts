@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { mkdir, open as openFile, readFile, readdir, stat, writeFile } from 'node:fs/promises';
-import type { Dirent } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import type { Dirent, Stats } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import {
@@ -108,9 +108,11 @@ export const readFileTool: ToolDefinition = {
 
     const target = resolveUserPath(context, path)
     guardPrivatePath(target)
+    // 复用这次 stat：旧代码在按字节分支又 stat 一次，同一路径两次系统调用
+    let firstStat: Stats | undefined
     try {
-      const st = await stat(target);
-      if (st.isDirectory()) throw new Error(`路径 ${target} 是目录不是文件：要列内容请用 list_directory，要读文件请传具体文件路径。`);
+      firstStat = await stat(target);
+      if (firstStat.isDirectory()) throw new Error(`路径 ${target} 是目录不是文件：要列内容请用 list_directory，要读文件请传具体文件路径。`);
     } catch (e) {
       if (e instanceof Error && /是目录不是文件/.test(e.message)) throw e;
     }
@@ -151,7 +153,7 @@ export const readFileTool: ToolDefinition = {
     }
     const limit = maxBytes ?? 262_144
     const offset = offsetBytes ?? 0
-    const info = await stat(target)
+    const info = firstStat ?? (await stat(target))
     // 流式只读需要的窗口：几 GB 大文件也不会被全量读进内存
     const handle = await openFile(target, 'r')
     try {
@@ -161,9 +163,8 @@ export const readFileTool: ToolDefinition = {
       const slice = buffer.subarray(0, length)
 
       // 二进制内容没有阅读价值，只会变成一大段乱码污染上下文
-      let nullByteCount = 0
-      for (const byte of slice) if (byte === 0) nullByteCount++
-      if (nullByteCount > 0) {
+      // Buffer.includes 用原生 memchr，比 JS 逐字节循环快一个数量级
+      if (slice.includes(0)) {
         return `${target}（${info.size} 字节）：二进制文件，不提供文本内容。`
       }
 
@@ -292,6 +293,26 @@ export const patchFileTool: ToolDefinition = {
   }
 }
 
+/** 有界并发 map：结果按输入顺序返回（搜索结果顺序因此与串行版完全一致）。 */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  if (items.length === 0) return out
+  let cursor = 0
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const i = cursor++
+      if (i >= items.length) return
+      out[i] = await fn(items[i])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()))
+  return out
+}
+
 export const searchFiles: ToolDefinition = {
   name: 'search_files',
   description:
@@ -320,7 +341,26 @@ export const searchFiles: ToolDefinition = {
     const limit = maxResults ?? 50
     const root = resolveUserPath(context, path ?? '.')
     guardPrivatePath(root)
-    const skipDirs = new Set(['node_modules', '.git', 'dist', 'out', 'release', '.vite', 'coverage'])
+    // 构建产物/缓存目录默认跳过：否则仓库根搜索的 5000 文件上限会被 target/、
+    // vendor/ 等垃圾目录耗尽，真源码反而搜不到（改动前实测：根目录搜不到 src 文件）。
+    const skipDirs = new Set([
+      'node_modules', '.git', 'dist', 'out', 'release', '.vite', 'coverage',
+      'target', 'vendor', '.bench', 'build', 'dist-mobile', '.vitest', 'outputs',
+      '__pycache__', '.venv', '.box-agent', '.box-agent-scratch', '.playwright-mcp'
+    ])
+    // 再并入搜索根 .gitignore 里写着的单段目录名：只取无内部斜杠、无通配符的行，
+    // 避免 python/__pycache__/ 这类嵌套规则误伤整个 python 目录。
+    try {
+      const gitignore = await readFile(join(root, '.gitignore'), 'utf8')
+      for (const rawLine of gitignore.split('\n')) {
+        const line = rawLine.trim().replace(/^\/+/, '').replace(/\/+$/, '')
+        if (!line || line.startsWith('#') || line.startsWith('!')) continue
+        if (line.includes('*') || line.includes('/')) continue
+        skipDirs.add(line)
+      }
+    } catch {
+      // 没有 .gitignore 就只用默认跳过集
+    }
     const nameNeedle = filename?.toLowerCase() ?? null
     const contentNeedle = content?.toLowerCase() ?? null
     const results: string[] = []
@@ -338,8 +378,10 @@ export const searchFiles: ToolDefinition = {
       }
       // 同目录按名排序：同版本同仓多次搜索结果稳定
       entries.sort((a, b) => a.name.localeCompare(b.name))
+      // 本目录先同序收集候选文件；内容读取改有界并发（旧代码逐个 await stat+readFile 串行）
+      const candidates: string[] = []
       for (const entry of entries) {
-        if (results.length >= limit || scanned >= 5000) break
+        if (scanned >= 5000) break
         const full = resolve(dir, entry.name)
         if (entry.isDirectory() || entry.isSymbolicLink()) {
           // 软链目录不跟进：防 monorepo 互链/环目录扫描爆炸
@@ -361,28 +403,39 @@ export const searchFiles: ToolDefinition = {
         if (nameNeedle && !entry.name.toLowerCase().includes(nameNeedle)) {
           continue
         }
-        if (!contentNeedle) {
+        candidates.push(full)
+      }
+      if (!contentNeedle) {
+        for (const full of candidates) {
+          if (results.length >= limit) break
           results.push(full)
-          continue
         }
-        let buffer: Buffer
+        continue
+      }
+      // 逐行匹配：返回 file:line: snippet，模型一次定位无需再 read_file
+      const perCandidate = await mapWithConcurrency(candidates, 16, async (full) => {
+        const hits: string[] = []
         try {
           const info = await stat(full)
-          if (info.size > 512_000) continue
-          buffer = await readFile(full)
-        } catch {
-          continue
-        }
-        if (buffer.includes(0)) continue
-        // 逐行匹配：返回 file:line: snippet，模型一次定位无需再 read_file
-        const lines = buffer.toString('utf8').split('\n')
-        let perFile = 0
-        for (let i = 0; i < lines.length && results.length < limit && perFile < 5; i++) {
-          if (lines[i].toLowerCase().includes(contentNeedle)) {
-            const snippet = lines[i].trim().slice(0, 200)
-            results.push(`${full}:${i + 1}: ${snippet}`)
-            perFile++
+          if (info.size > 512_000) return hits
+          const buffer = await readFile(full)
+          if (buffer.includes(0)) return hits
+          const lines = buffer.toString('utf8').split('\n')
+          for (let i = 0; i < lines.length && hits.length < 5; i++) {
+            if (lines[i].toLowerCase().includes(contentNeedle)) {
+              hits.push(`${full}:${i + 1}: ${lines[i].trim().slice(0, 200)}`)
+            }
           }
+        } catch {
+          // 读不了就跳过该文件
+        }
+        return hits
+      })
+      for (const hits of perCandidate) {
+        if (results.length >= limit) break
+        for (const hit of hits) {
+          if (results.length >= limit) break
+          results.push(hit)
         }
       }
     }

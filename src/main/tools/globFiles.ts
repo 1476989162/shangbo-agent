@@ -4,7 +4,10 @@ import { z } from 'zod'
 import type { ToolDefinition, ToolHost } from './index'
 
 const MAX_RESULTS = 500
-const IGNORED_DIRECTORIES = new Set(['node_modules', '.git', 'out', 'dist'])
+const IGNORED_DIRECTORIES = new Set([
+  'node_modules', '.git', 'out', 'dist', 'target', 'vendor', '.bench', 'build',
+  'dist-mobile', '.vitest', 'outputs', '__pycache__', '.venv', 'coverage', 'release', '.vite'
+])
 
 /** glob 返回的是相对 cwd 的路径，这里统一换成正斜杠便于模型跨平台使用。 */
 function toDisplayPath(root: string, match: string): string {
@@ -19,7 +22,7 @@ export function createGlobFilesTool(host: ToolHost): ToolDefinition {
   return {
     name: 'glob_files',
     description:
-      '按 glob 模式查找文件，例如 src/**/*.ts。自动忽略 node_modules、.git、out、dist，最多返回 500 条。',
+      '按 glob 模式查找文件，例如 src/**/*.ts。自动忽略 node_modules、.git、out、dist、target 等构建产物目录，最多返回 500 条。',
     parameters: {
       type: 'object',
       properties: {

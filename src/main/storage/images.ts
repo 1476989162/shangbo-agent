@@ -196,27 +196,21 @@ export async function readImageAsDataUrl(relative: string): Promise<string | nul
  * 不原地改写可防止 agentLoop 里的 cachedPersisted 长期钉住数 MB base64。
  */
 export async function hydrateImages(blocks: ContentBlock[]): Promise<ContentBlock[]> {
-  let changed = false
-  const out = blocks.slice()
-  for (let i = 0; i < out.length; i++) {
-    const block = out[i]
-    if (block.type === 'image' && !block.dataUrl && block.file) {
-      const dataUrl = await readImageAsDataUrl(block.file)
-      if (dataUrl) {
-        out[i] = { ...block, dataUrl }
-        changed = true
+  // 各块并行读盘（旧代码逐块 await，一条消息多图时串行等全部文件）
+  const out = await Promise.all(
+    blocks.map(async (block): Promise<ContentBlock> => {
+      if (block.type === 'image' && !block.dataUrl && block.file) {
+        const dataUrl = await readImageAsDataUrl(block.file)
+        return dataUrl ? { ...block, dataUrl } : block
       }
-      continue
-    }
-    if (block.type === 'tool_result' && block.image && !block.image.dataUrl && block.image.file) {
-      const dataUrl = await readImageAsDataUrl(block.image.file)
-      if (dataUrl) {
-        out[i] = { ...block, image: { ...block.image, dataUrl } }
-        changed = true
+      if (block.type === 'tool_result' && block.image && !block.image.dataUrl && block.image.file) {
+        const dataUrl = await readImageAsDataUrl(block.image.file)
+        return dataUrl ? { ...block, image: { ...block.image, dataUrl } } : block
       }
-    }
-  }
-  return changed ? out : blocks
+      return block
+    })
+  )
+  return out.every((block, i) => block === blocks[i]) ? blocks : out
 }
 
 /** 删除会话时同步清掉它的图片目录，不留垃圾（方案 A）。 */
