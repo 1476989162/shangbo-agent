@@ -4,7 +4,10 @@ export const READ_ONLY_TOOL_NAMES = new Set([
   'list_directory',
   'search_files',
   'glob_files',
-  'wiki_search'
+  'wiki_search',
+  'list_skills',
+  'read_skill',
+  'task_status'
 ])
 
 /** 纯本地零 IO 开销的工具：不占并发槽，直接同步跑，避免 worker 调度开销。 */

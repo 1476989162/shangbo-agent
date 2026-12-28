@@ -65,4 +65,17 @@ describe('settings 写透缓存', () => {
     setSetting('test.cache.isolation', '库B的值')
     expect(getSetting('test.cache.isolation', '')).toBe('库B的值')
   })
+
+  it('未写入的默认键命中负缓存，避免反复查库；setSetting 立即覆盖负缓存', () => {
+    clearSettingsCache()
+    expect(getSetting('test.cache.missing', 'defaultA')).toBe('defaultA')
+    // 绕过 setSetting 直接插入：负缓存生效期内仍返回 fallback
+    getDb()
+      .prepare('INSERT INTO settings (key, value) VALUES (?, ?)')
+      .run('test.cache.missing', JSON.stringify('dbDirect'))
+    expect(getSetting('test.cache.missing', 'defaultB')).toBe('defaultB')
+    // setSetting 写透立即覆盖负缓存
+    setSetting('test.cache.missing', 'viaSet')
+    expect(getSetting('test.cache.missing', 'defaultC')).toBe('viaSet')
+  })
 })

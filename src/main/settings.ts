@@ -1,22 +1,25 @@
+import type Database from 'better-sqlite3'
 import { getDb, onDatabaseClose } from './db'
 
 /**
  * 设置项以 JSON 字符串存于 settings 表，避免为每个开关加一次迁移。
  *
  * 写透内存缓存：设置是读多写少，getSetting 先查内存、未命中再读库；
- * setSetting 写库成功后同步更新内存。缓存与 DB 实例绑定（而非全局永久）：
- * 关库重开（测试多库切换）时实例变化即整体失效，从根上杜绝零跨库脏读；
- * 并经 onDatabaseClose 注册同步清理——关库瞬间清空，不经过微任务，
- * 避免异步清理误伤关库后立刻打开的下个 DB 的缓存。
- * 缓存联动失效（技能/经验/MCP）语义不变。
+ * 缺省未写入的键同步做负缓存（SETTING_MISSING），避免每轮 20+ 次默认配置读取
+ * 反复 prepare + 查 SQLite；setSetting 写库成功后同步更新内存并覆盖负缓存。
+ * 缓存与 DB 实例绑定（而非全局永久）：关库重开（测试多库切换）时实例变化即整体失效，
+ * 并清理复用的 prepared statement，从根上杜绝跨库脏读。
  */
 
+const SETTING_MISSING = Symbol('setting-missing')
 const settingsCache = new Map<string, unknown>()
 /** 缓存归属的 DB 实例；关库重开后实例变化，读写前自动整桶失效。 */
-let cacheOwner: unknown = null
+let cacheOwner: Database.Database | null = null
+let selectSettingStmt: Database.Statement<[string], { value: string } | undefined> | null = null
+let upsertSettingStmt: Database.Statement<[string, string], unknown> | null = null
 
 function ensureCacheScope(): void {
-  let db: unknown = null
+  let db: Database.Database | null = null
   try {
     db = getDb()
   } catch {
@@ -26,6 +29,8 @@ function ensureCacheScope(): void {
   if (db !== cacheOwner) {
     settingsCache.clear()
     cacheOwner = db
+    selectSettingStmt = null
+    upsertSettingStmt = null
   }
 }
 
@@ -33,6 +38,8 @@ function ensureCacheScope(): void {
 export function clearSettingsCache(): void {
   settingsCache.clear()
   cacheOwner = null
+  selectSettingStmt = null
+  upsertSettingStmt = null
 }
 
 // 关库同步清理：db/index.ts 只暴露钩子、不反向依赖 settings，
@@ -42,11 +49,22 @@ onDatabaseClose(clearSettingsCache)
 /** 设置项以 JSON 字符串存于 settings 表，避免为每个开关加一次迁移。 */
 export function getSetting<T>(key: string, fallback: T): T {
   ensureCacheScope()
-  if (settingsCache.has(key)) return settingsCache.get(key) as T
-  const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-    | { value: string }
-    | undefined
-  if (!row) return fallback
+  if (settingsCache.has(key)) {
+    const cached = settingsCache.get(key)
+    return cached === SETTING_MISSING ? fallback : (cached as T)
+  }
+  if (!selectSettingStmt) {
+    selectSettingStmt = getDb().prepare('SELECT value FROM settings WHERE key = ?') as Database.Statement<
+      [string],
+      { value: string } | undefined
+    >
+  }
+  const stmt = selectSettingStmt
+  const row = stmt.get(key)
+  if (!row) {
+    settingsCache.set(key, SETTING_MISSING)
+    return fallback
+  }
   try {
     const value = JSON.parse(row.value) as T
     settingsCache.set(key, value)
@@ -57,12 +75,15 @@ export function getSetting<T>(key: string, fallback: T): T {
 }
 
 export function setSetting(key: string, value: unknown): void {
-  getDb()
-    .prepare(
+  ensureCacheScope()
+  if (!upsertSettingStmt) {
+    upsertSettingStmt = getDb().prepare(
       `INSERT INTO settings (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-    )
-    .run(key, JSON.stringify(value))
+    ) as Database.Statement<[string, string], unknown>
+  }
+  const stmt = upsertSettingStmt
+  stmt.run(key, JSON.stringify(value))
   // 写透：落库成功才更新内存；先对齐 DB 实例作用域，避免跨库污染。
   ensureCacheScope()
   settingsCache.set(key, value)

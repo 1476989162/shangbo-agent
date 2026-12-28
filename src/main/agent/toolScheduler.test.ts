@@ -92,4 +92,10 @@ describe('工具并发调度', () => {
     expect(order).toEqual(['w1', 'w2', 'w3'])
     expect(results).toEqual(['w1', 'w2', 'w3'])
   })
+
+  it('技能读取与后台分身查询属于可并发只读工具', () => {
+    expect(isReadOnlyToolName('list_skills')).toBe(true)
+    expect(isReadOnlyToolName('read_skill')).toBe(true)
+    expect(isReadOnlyToolName('task_status')).toBe(true)
+  })
 })

@@ -40,7 +40,7 @@ import { matchPitfallPlaybook } from './pitfalls'
 import { matchReviewIntent, REVIEW_PLAYBOOK } from './playbooks'
 import { buildRequirementBrief } from './requirement'
 import { auditHardLines } from './safety'
-import { SPAWN_SUBAGENT_SCHEMA } from './subagent'
+import { SPAWN_SUBAGENT_SCHEMA, SPAWN_TOOL_NAME } from './subagent'
 import type { ToolOutcome } from './toolOutcome'
 import { isReadOnlyToolName, normalizeToolConcurrency, runToolBatch } from './toolScheduler'
 import { adviseFromBrain, recordToBrain } from './memagentFfi'
@@ -1186,13 +1186,15 @@ export async function runAgentLoop(
         }
 
         type Settled = { call: { id: string; name: string; input: unknown }; result: ToolOutcome }
-        // 只读工具先并发跑，写工具与命令随后串行；结果始终按原 tool_use 顺序回填。
+        // 只读工具与独立子智能体（spawn_subagent）先并发跑，写工具与命令随后串行；结果始终按原 tool_use 顺序回填。
+        const canRunToolConcurrently = (call: { name: string }): boolean => {
+          if (call.name === SPAWN_TOOL_NAME) return true
+          const tool = toolRegistry.get(call.name)
+          return isReadOnlyToolName(call.name) && !!tool && !tool.requiresApproval
+        }
         const outcomes = await runToolBatch(toolUses, {
           concurrency: normalizeToolConcurrency(configuredConcurrency),
-          canRunConcurrently: (call) => {
-            const tool = toolRegistry.get(call.name)
-            return isReadOnlyToolName(call.name) && !!tool && !tool.requiresApproval
-          },
+          canRunConcurrently: canRunToolConcurrently,
           invoke: async (call) => (await invokeOne(call)).result
         })
         const settled: Settled[] = toolUses.map((call, index) => ({
@@ -1333,14 +1335,26 @@ export async function runAgentLoop(
             blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.input })
             emit({ type: 'tool_use', runId, conversationId: conversation.id, messageId: assistantMessage.id, toolUseId: call.id, name: call.name, input: call.input })
           }
+          const contConcurrency = normalizeToolConcurrency(getSetting<number>('agent.toolConcurrency', 8))
+          const contOutcomes = await runToolBatch(continued, {
+            concurrency: contConcurrency,
+            canRunConcurrently: (call) => {
+              if (call.name === SPAWN_TOOL_NAME) return true
+              const tool = toolRegistry.get(call.name)
+              return isReadOnlyToolName(call.name) && !!tool && !tool.requiresApproval
+            },
+            invoke: (call) =>
+              hooks.invokeTool(runId, assistantMessage.id, call, conversation.id, conversation.workingDir, emit, controller, onNotify,
+                (promptTokens, completionTokens, requests) => {
+                  turnPromptTokens += promptTokens
+                  turnCompletionTokens += completionTokens
+                  requestCount += requests
+                })
+          })
           const contPairs: { call: { id: string; name: string; input: unknown }; result: ToolOutcome }[] = []
-          for (const call of continued) {
-            const result = await hooks.invokeTool(runId, assistantMessage.id, call, conversation.id, conversation.workingDir, emit, controller, onNotify,
-              (promptTokens, completionTokens, requests) => {
-                turnPromptTokens += promptTokens
-                turnCompletionTokens += completionTokens
-                requestCount += requests
-              })
+          for (let i = 0; i < continued.length; i++) {
+            const call = continued[i]
+            const result = contOutcomes[i]
             const storedImage = result.image
               ? await saveDataUrlImage(conversation.id, result.image)
               : undefined

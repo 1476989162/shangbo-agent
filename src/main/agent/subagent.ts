@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { ContentBlock, ToolResultImage } from '../../shared/types'
 import type { CompletionRequest, LLMMessage, StreamChunk, ToolSchema } from '../providers/types'
 import { callSignature, detectStuck, type ToolRecord } from './loopGuard'
+import { isReadOnlyToolName, runToolBatch } from './toolScheduler'
 
 /**
  * Antigravity 式子智能体：主循环把可并行、可独立的子任务派出去，
@@ -166,10 +167,14 @@ export async function runSubagent(input: unknown, ctx: SubagentCallbacks): Promi
     }    lastStop = stopReason
     if (toolUses.length === 0) break
 
-    const results: { content: string; isError: boolean }[] = []
-    for (const call of toolUses) {
-      const result = await ctx.invokeTool(call, workDir)
-      results.push(result)
+    const results = await runToolBatch(toolUses, {
+      concurrency: 8,
+      canRunConcurrently: (call) => isReadOnlyToolName(call.name),
+      invoke: (call) => ctx.invokeTool(call, workDir)
+    })
+    for (let i = 0; i < toolUses.length; i++) {
+      const call = toolUses[i]
+      const result = results[i]
       const resultBlock: ContentBlock = {
         type: 'tool_result',
         toolUseId: call.id,

@@ -386,7 +386,6 @@ export class McpManager {
     }
   }
   private async statusUncached(): Promise<McpServerStatus[]> {
-    const out: McpServerStatus[] = []
     // 关掉的服务不拉进程，直接标 disabled（不验证死活）。
     const configured = getSetting<McpServerConfig[]>('agent.mcp.servers', BUILTIN_MCP_SERVERS)
     // 与 loadServerConfigs 同规则：空数组回落内置，旧快照补齐新增内置项。
@@ -396,66 +395,70 @@ export class McpManager {
       .map((s) => ({ ...s, id: slug(s.id) }))
       .map((s) => applyChromeAttachArgs(s))
     const legacy = getSetting<string[] | null>('agent.mcpServers', null)
-    for (const config of all) {
-      // 与 loadServerConfigs 同规则：白名单存在时以它为准。
-      const enabled = Array.isArray(legacy) ? legacy.includes(config.id) : config.enabled
-      const kind: 'stdio' | 'http' = config.url ? 'http' : 'stdio'
-      if (!enabled) {
-        out.push({
-          id: config.id,
-          name: config.name,
-          enabled: false,
-          state: 'disabled',
-          toolCount: 0,
-          tools: [],
-          kind,
-          command: config.command,
-          args: config.args,
-          url: config.url,
-          env: config.env
-        })
-        continue
-      }
-      const live = await this.ensureStarted(config)
-      if (!live) {
-        out.push({
+    // 并行冷启动所有已启用服务：从串行 sum(Ti) 降为 max(Ti)，结果保持 all 原顺序。
+    return Promise.all(
+      all.map(async (config): Promise<McpServerStatus> => {
+        // 与 loadServerConfigs 同规则：白名单存在时以它为准。
+        const enabled = Array.isArray(legacy) ? legacy.includes(config.id) : config.enabled
+        const kind: 'stdio' | 'http' = config.url ? 'http' : 'stdio'
+        if (!enabled) {
+          return {
+            id: config.id,
+            name: config.name,
+            enabled: false,
+            state: 'disabled',
+            toolCount: 0,
+            tools: [],
+            kind,
+            command: config.command,
+            args: config.args,
+            url: config.url,
+            env: config.env
+          }
+        }
+        const live = await this.ensureStarted(config)
+        if (!live) {
+          return {
+            id: config.id,
+            name: config.name,
+            enabled: true,
+            state: 'error',
+            toolCount: 0,
+            tools: [],
+            error: this.lastError.get(config.id) ?? '启动失败',
+            kind,
+            command: config.command,
+            args: config.args,
+            url: config.url,
+            env: config.env
+          }
+        }
+        return {
           id: config.id,
           name: config.name,
           enabled: true,
-          state: 'error',
-          toolCount: 0,
-          tools: [],
-          error: this.lastError.get(config.id) ?? '启动失败',
+          state: 'ready',
+          toolCount: live.tools.length,
+          tools: live.tools.map((t) => ({ name: t.name, description: t.description })),
           kind,
           command: config.command,
           args: config.args,
           url: config.url,
           env: config.env
-        })
-        continue
-      }
-      out.push({
-        id: config.id,
-        name: config.name,
-        enabled: true,
-        state: 'ready',
-        toolCount: live.tools.length,
-        tools: live.tools.map((t) => ({ name: t.name, description: t.description })),
-        kind,
-        command: config.command,
-        args: config.args,
-        url: config.url,
-        env: config.env
+        }
       })
-    }
-    return out
+    )
   }
 
-  /** 聚合所有已启用服务的工具清单（顺手拉起还没起的进程）。 */
+  /** 聚合所有已启用服务的工具清单（并行拉起还没起的进程，按原配置顺序汇总）。 */
   async toolSchemas(workingDir?: string): Promise<ToolSchema[]> {
+    const configs = loadServerConfigs(workingDir)
+    if (configs.length === 0) return []
+    const started = await Promise.all(configs.map((config) => this.ensureStarted(config)))
     const out: ToolSchema[] = []
-    for (const config of loadServerConfigs(workingDir)) {
-      const live = await this.ensureStarted(config)
+    for (let i = 0; i < configs.length; i++) {
+      const config = configs[i]
+      const live = started[i]
       if (!live) continue
       for (const tool of live.tools) {
         out.push({

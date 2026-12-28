@@ -148,4 +148,40 @@ describe('子智能体 (runSubagent)', () => {
     expect(res.usage?.completionTokens).toBe(50)
     expect(res.usage?.requests).toBe(1)
   })
+
+  it('单步多个只读工具调用并发执行，不串行等待', async () => {
+    const cDetect = vi.spyOn(cCoreBridge, 'detectStuck').mockResolvedValue(null)
+    let round = 0
+    let active = 0
+    let maxActive = 0
+    try {
+      const res = await runSubagent(
+        { task: '并发读三个文件' },
+        baseCtx({
+          stream: async function* () {
+            round++
+            if (round === 1) {
+              yield { type: 'tool_use', id: 'c1', name: 'read_file', input: { path: 'a.ts' } }
+              yield { type: 'tool_use', id: 'c2', name: 'search_files', input: { query: 'foo' } }
+              yield { type: 'tool_use', id: 'c3', name: 'read_skill', input: { skillId: 'demo' } }
+            } else {
+              yield { type: 'text', text: '全部读取完成' }
+            }
+            yield { type: 'stop', reason: 'stop' }
+          },
+          invokeTool: async (call) => {
+            active++
+            maxActive = Math.max(maxActive, active)
+            await new Promise((r) => setTimeout(r, 25))
+            active--
+            return { content: call.id, isError: false }
+          }
+        })
+      )
+      expect(maxActive).toBe(3)
+      expect(res.content).toContain('全部读取完成')
+    } finally {
+      cDetect.mockRestore()
+    }
+  })
 })
